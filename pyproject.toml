@@ -26,7 +26,7 @@ dev = [
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 asyncio_mode = "auto"
-addopts = "--cov=spawner --cov-report=term-missing"
+addopts = "-v"
 
 [tool.hatch.build.targets.wheel]
 packages = ["spawner"]
