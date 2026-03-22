@@ -158,3 +158,24 @@ class TestSpawnerConfig:
         # Should use mock, not openclaw
         result = sp.spawn_agent(agent_request())
         assert result.execution_id.startswith("mock-agent-")
+
+
+class TestSpawnerClose:
+    def test_close_without_adapter_close_does_not_raise(self) -> None:
+        """Spawner.close() should be callable even if adapter has no close() method."""
+        sp = Spawner(adapter=MockAdapter())
+        sp.close()  # MockAdapter has no close(); should not raise
+
+    def test_context_manager_returns_valid_result(self) -> None:
+        """Spawner used as context manager should work and spawn_agent should return a valid result."""
+        with Spawner(adapter=MockAdapter()) as sp:
+            result = sp.spawn_agent(agent_request())
+        assert isinstance(result, SpawnResult)
+        assert result.status == ExecutionStatus.COMPLETED
+
+    def test_close_calls_adapter_close_if_present(self) -> None:
+        """If the adapter has a close() method, Spawner.close() should call it."""
+        mock_adapter = MagicMock()
+        sp = Spawner(adapter=mock_adapter)
+        sp.close()
+        assert mock_adapter.close.called

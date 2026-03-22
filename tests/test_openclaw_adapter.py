@@ -116,6 +116,19 @@ class TestOpenClawAdapterSpawnAgent:
         assert result.status == ExecutionStatus.FAILED
         assert "Request error" in result.error
 
+    def test_timeout_exception_returns_failed(self) -> None:
+        """httpx.TimeoutException is a subclass of RequestError and should be caught."""
+        config = make_config()
+        adapter = OpenClawAdapter(config=config)
+
+        with patch.object(
+            adapter._client, "post", side_effect=httpx.TimeoutException("Request timed out")
+        ):
+            result = adapter.spawn_agent(make_agent_request())
+
+        assert result.status == ExecutionStatus.FAILED
+        assert "Request error" in result.error or "timed out" in result.error.lower()
+
 
 class TestOpenClawAdapterRunOnce:
     def test_successful_run_once(self) -> None:

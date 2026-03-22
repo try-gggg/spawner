@@ -90,7 +90,8 @@ class Spawner:
 
         self._bridge.log_execution_started(result.execution_id, "agent")
         self._status_manager.from_spawn_result(result)
-        self._bridge.log_execution_completed(result)
+        if result.status in _TERMINAL:
+            self._bridge.log_execution_completed(result)
 
         return result
 
@@ -113,7 +114,8 @@ class Spawner:
 
         self._bridge.log_execution_started(result.execution_id, "oneshot")
         self._status_manager.from_spawn_result(result)
-        self._bridge.log_execution_completed(result)
+        if result.status in _TERMINAL:
+            self._bridge.log_execution_completed(result)
 
         return result
 

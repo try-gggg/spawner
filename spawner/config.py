@@ -22,8 +22,8 @@ class SpawnerConfig(BaseSettings):
 
     # Default model for run_once
     model: str = Field(
-        default="claude-3-5-haiku-latest",
-        description="Default model for oneshot calls",
+        default="default",
+        description="Model identifier for oneshot calls. Use 'default' to let OpenClaw resolve the model via its routing config.",
     )
 
     # Adapter to use: "mock" or "openclaw"
