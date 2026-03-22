@@ -40,8 +40,15 @@ class OpenClawAdapter(AbstractAdapter):
         }
         if request.context:
             payload["task"] = f"{request.context}\n\n{request.instruction}"
-        if request.allowed_skills:
-            payload["allowedSkills"] = request.allowed_skills
+        policy = request.context_policy
+        payload["contextPolicy"] = {
+            "isolation": policy.isolation,
+            "skillsAllowlist": policy.skills_allowlist if policy.skills_allowlist is not None else [],
+        }
+        if policy.system_prompt_override is not None:
+            payload["systemPrompt"] = policy.system_prompt_override
+        if policy.max_context_tokens is not None:
+            payload["maxContextTokens"] = policy.max_context_tokens
         if request.scope:
             payload["scope"] = request.scope
         if request.expected_outputs:

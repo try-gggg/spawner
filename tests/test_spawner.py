@@ -180,3 +180,43 @@ class TestSpawnerClose:
         sp = Spawner(adapter=mock_adapter)
         sp.close()
         assert mock_adapter.close.called
+
+
+class TestContextPolicy:
+    """Tests for ContextPolicy model and SpawnerRequest integration."""
+
+    def test_spawner_request_default_context_policy(self) -> None:
+        """SpawnerRequest defaults to task-only isolation with empty skills_allowlist."""
+        from spawner.models import SpawnerRequest
+
+        req = SpawnerRequest(instruction="do something")
+        assert req.context_policy.isolation == "task-only"
+        assert req.context_policy.skills_allowlist == []
+
+    def test_spawner_request_allowed_skills_deprecated(self) -> None:
+        """allowed_skills triggers DeprecationWarning and migrates to context_policy."""
+        import warnings
+
+        from spawner.models import SpawnerRequest
+
+        with warnings.catch_warnings(record=True) as w:
+            warnings.simplefilter("always")
+            req = SpawnerRequest(instruction="do something", allowed_skills=["skill-a"])
+
+        assert any(issubclass(warning.category, DeprecationWarning) for warning in w)
+        assert req.context_policy.skills_allowlist == ["skill-a"]
+
+    def test_context_policy_full_isolation(self) -> None:
+        """ContextPolicy with isolation=full is valid and has empty skills by default."""
+        from spawner.models import ContextPolicy
+
+        policy = ContextPolicy(isolation="full")
+        assert policy.isolation == "full"
+        assert policy.skills_allowlist == []
+
+    def test_context_policy_inherit_isolation(self) -> None:
+        """ContextPolicy with isolation=inherit is valid."""
+        from spawner.models import ContextPolicy
+
+        policy = ContextPolicy(isolation="inherit")
+        assert policy.isolation == "inherit"

@@ -294,6 +294,113 @@ class TestOpenClawAdapterGetFinalResult:
         assert result.status == ExecutionStatus.FAILED
 
 
+class TestOpenClawAdapterContextPolicy:
+    """Tests for ContextPolicy integration in spawn_agent()."""
+
+    def _make_capture_adapter(self):
+        config = make_config()
+        adapter = OpenClawAdapter(config=config)
+        response_data = {"sessionId": "sess-ctx-policy", "status": "running"}
+        captured = {}
+
+        def capture_post(url, json=None, headers=None):
+            captured["payload"] = json
+            return mock_response(200, response_data)
+
+        return adapter, captured, capture_post
+
+    def test_spawn_agent_sends_context_policy_isolation(self) -> None:
+        """spawn_agent() includes contextPolicy.isolation in the payload."""
+        from spawner.models import ContextPolicy, SpawnerRequest
+
+        adapter, captured, capture_post = self._make_capture_adapter()
+        req = SpawnerRequest(
+            mode="agent",
+            instruction="Do something",
+            context_policy=ContextPolicy(isolation="full"),
+        )
+
+        with patch.object(adapter._client, "post", side_effect=capture_post):
+            adapter.spawn_agent(req)
+
+        assert "contextPolicy" in captured["payload"]
+        assert captured["payload"]["contextPolicy"]["isolation"] == "full"
+        assert captured["payload"]["contextPolicy"]["skillsAllowlist"] == []
+
+    def test_spawn_agent_sends_skills_allowlist(self) -> None:
+        """spawn_agent() includes skillsAllowlist from context_policy."""
+        from spawner.models import ContextPolicy, SpawnerRequest
+
+        adapter, captured, capture_post = self._make_capture_adapter()
+        req = SpawnerRequest(
+            mode="agent",
+            instruction="Do something",
+            context_policy=ContextPolicy(isolation="task-only", skills_allowlist=["state-logger"]),
+        )
+
+        with patch.object(adapter._client, "post", side_effect=capture_post):
+            adapter.spawn_agent(req)
+
+        assert captured["payload"]["contextPolicy"]["skillsAllowlist"] == ["state-logger"]
+
+    def test_spawn_agent_sends_system_prompt_override(self) -> None:
+        """spawn_agent() includes systemPrompt when system_prompt_override is set."""
+        from spawner.models import ContextPolicy, SpawnerRequest
+
+        adapter, captured, capture_post = self._make_capture_adapter()
+        req = SpawnerRequest(
+            mode="agent",
+            instruction="Do something",
+            context_policy=ContextPolicy(
+                isolation="task-only",
+                system_prompt_override="You are a validator.",
+            ),
+        )
+
+        with patch.object(adapter._client, "post", side_effect=capture_post):
+            adapter.spawn_agent(req)
+
+        assert "systemPrompt" in captured["payload"]
+        assert captured["payload"]["systemPrompt"] == "You are a validator."
+
+    def test_spawn_agent_omits_system_prompt_when_none(self) -> None:
+        """spawn_agent() does not include systemPrompt when system_prompt_override is None."""
+        from spawner.models import ContextPolicy, SpawnerRequest
+
+        adapter, captured, capture_post = self._make_capture_adapter()
+        req = SpawnerRequest(
+            mode="agent",
+            instruction="Do something",
+            context_policy=ContextPolicy(isolation="task-only"),
+        )
+
+        with patch.object(adapter._client, "post", side_effect=capture_post):
+            adapter.spawn_agent(req)
+
+        assert "systemPrompt" not in captured["payload"]
+
+    def test_spawn_agent_default_context_policy_is_task_only(self) -> None:
+        """spawn_agent() default ContextPolicy sends isolation=task-only."""
+        adapter, captured, capture_post = self._make_capture_adapter()
+        req = make_agent_request()  # no context_policy specified
+
+        with patch.object(adapter._client, "post", side_effect=capture_post):
+            adapter.spawn_agent(req)
+
+        assert "contextPolicy" in captured["payload"]
+        assert captured["payload"]["contextPolicy"]["isolation"] == "task-only"
+
+    def test_spawn_agent_does_not_send_allowed_skills_key(self) -> None:
+        """spawn_agent() no longer sends legacy allowedSkills key."""
+        adapter, captured, capture_post = self._make_capture_adapter()
+        req = make_agent_request()
+
+        with patch.object(adapter._client, "post", side_effect=capture_post):
+            adapter.spawn_agent(req)
+
+        assert "allowedSkills" not in captured["payload"]
+
+
 class TestHelperFunctions:
     def test_map_status_known_values(self) -> None:
         assert _map_status("pending") == ExecutionStatus.PENDING
