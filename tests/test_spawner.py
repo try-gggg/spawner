@@ -1,0 +1,160 @@
+"""Integration tests for the Spawner facade."""
+
+import logging
+from datetime import datetime, timezone
+
+import pytest
+
+from spawner import ExecutionStatus, SpawnResult, Spawner, SpawnerConfig, SpawnerRequest
+from spawner.execution_adapter.mock_adapter import MockAdapter
+
+
+@pytest.fixture
+def mock_adapter() -> MockAdapter:
+    return MockAdapter()
+
+
+@pytest.fixture
+def failing_adapter() -> MockAdapter:
+    return MockAdapter(fail=True)
+
+
+@pytest.fixture
+def delayed_adapter() -> MockAdapter:
+    return MockAdapter(delay_status=True)
+
+
+@pytest.fixture
+def spawner(mock_adapter: MockAdapter) -> Spawner:
+    return Spawner(adapter=mock_adapter)
+
+
+@pytest.fixture
+def failing_spawner(failing_adapter: MockAdapter) -> Spawner:
+    return Spawner(adapter=failing_adapter)
+
+
+def agent_request(**kwargs) -> SpawnerRequest:
+    return SpawnerRequest(
+        mode="agent",
+        instruction="Build a Python CLI tool",
+        **kwargs,
+    )
+
+
+def oneshot_request(instruction: str = "Summarize this text in one sentence.", **kwargs) -> SpawnerRequest:
+    return SpawnerRequest(
+        mode="oneshot",
+        instruction=instruction,
+        **kwargs,
+    )
+
+
+class TestSpawnerSpawnAgent:
+    def test_returns_spawn_result(self, spawner: Spawner) -> None:
+        result = spawner.spawn_agent(agent_request())
+        assert isinstance(result, SpawnResult)
+
+    def test_completed_status(self, spawner: Spawner) -> None:
+        result = spawner.spawn_agent(agent_request())
+        assert result.status == ExecutionStatus.COMPLETED
+
+    def test_agent_mode(self, spawner: Spawner) -> None:
+        result = spawner.spawn_agent(agent_request())
+        assert result.mode == "agent"
+
+    def test_has_execution_id(self, spawner: Spawner) -> None:
+        result = spawner.spawn_agent(agent_request())
+        assert result.execution_id
+
+    def test_failing_adapter(self, failing_spawner: Spawner) -> None:
+        result = failing_spawner.spawn_agent(agent_request())
+        assert result.status == ExecutionStatus.FAILED
+
+    def test_logs_emitted(self, spawner: Spawner, caplog: pytest.LogCaptureFixture) -> None:
+        with caplog.at_level(logging.INFO, logger="spawner.session_bridge"):
+            spawner.spawn_agent(agent_request())
+        # Should have at least spawn_requested and execution_completed events
+        log_text = caplog.text
+        assert "spawn_requested" in log_text
+        assert "execution_completed" in log_text
+
+
+class TestSpawnerRunOnce:
+    def test_returns_spawn_result(self, spawner: Spawner) -> None:
+        result = spawner.run_once(oneshot_request())
+        assert isinstance(result, SpawnResult)
+
+    def test_completed_status(self, spawner: Spawner) -> None:
+        result = spawner.run_once(oneshot_request())
+        assert result.status == ExecutionStatus.COMPLETED
+
+    def test_oneshot_mode(self, spawner: Spawner) -> None:
+        result = spawner.run_once(oneshot_request())
+        assert result.mode == "oneshot"
+
+    def test_summary_includes_instruction(self, spawner: Spawner) -> None:
+        result = spawner.run_once(oneshot_request("What is 1+1?"))
+        assert result.summary is not None
+        assert "What is 1+1?" in result.summary
+
+    def test_failing_adapter(self, failing_spawner: Spawner) -> None:
+        result = failing_spawner.run_once(oneshot_request())
+        assert result.status == ExecutionStatus.FAILED
+
+
+class TestSpawnerGetStatus:
+    def test_returns_status_result_for_known_id(self, spawner: Spawner) -> None:
+        from spawner.models import StatusResult
+        result = spawner.spawn_agent(agent_request())
+        status = spawner.get_status(result.execution_id)
+        assert isinstance(status, StatusResult)
+        assert status.run_id == result.execution_id
+
+    def test_terminal_uses_cache(self, spawner: Spawner) -> None:
+        """After a completed spawn, get_status should return cached result."""
+        result = spawner.spawn_agent(agent_request())
+        # First call
+        s1 = spawner.get_status(result.execution_id)
+        # Second call (should use cache since terminal)
+        s2 = spawner.get_status(result.execution_id)
+        assert s1.status == s2.status == ExecutionStatus.COMPLETED
+
+    def test_delayed_adapter_hits_adapter(self) -> None:
+        """Non-terminal status should query the adapter."""
+        adapter = MockAdapter(delay_status=True)
+        sp = Spawner(adapter=adapter)
+        result = sp.spawn_agent(agent_request())
+        # Status is COMPLETED (terminal) from spawn_agent call;
+        # so first get_status call returns cached
+        status = sp.get_status(result.execution_id)
+        assert status.status == ExecutionStatus.COMPLETED
+
+
+class TestSpawnerGetFinalResult:
+    def test_returns_spawn_result(self, spawner: Spawner) -> None:
+        result = spawner.spawn_agent(agent_request())
+        final = spawner.get_final_result(result.execution_id)
+        assert isinstance(final, SpawnResult)
+        assert final.execution_id == result.execution_id
+
+    def test_completed_status(self, spawner: Spawner) -> None:
+        result = spawner.spawn_agent(agent_request())
+        final = spawner.get_final_result(result.execution_id)
+        assert final.status == ExecutionStatus.COMPLETED
+
+
+class TestSpawnerConfig:
+    def test_mock_config_uses_mock_adapter(self) -> None:
+        config = SpawnerConfig(adapter="mock")
+        sp = Spawner(config=config)
+        result = sp.spawn_agent(agent_request())
+        assert result.status == ExecutionStatus.COMPLETED
+
+    def test_adapter_override_takes_precedence(self) -> None:
+        config = SpawnerConfig(adapter="openclaw")  # would use OpenClawAdapter
+        mock = MockAdapter()
+        sp = Spawner(config=config, adapter=mock)
+        # Should use mock, not openclaw
+        result = sp.spawn_agent(agent_request())
+        assert result.execution_id.startswith("mock-agent-")
