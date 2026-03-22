@@ -26,8 +26,8 @@ class SpawnerRequest(BaseModel):
     timeout_min: int = Field(30, description="Timeout in minutes for agent mode")
 
     # Shared fields
-    expected_outputs: Optional[list[str]] = Field(
-        None, description="List of expected output artifacts"
+    expected_outputs: Optional[dict[str, str]] = Field(
+        None, description="Expected output schema: key -> type description (e.g. {'plan': 'str', 'root_cause': 'str'})"
     )
 
     # Oneshot-mode fields
