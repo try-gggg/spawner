@@ -2,7 +2,7 @@
 
 from typing import Any, Literal, Optional
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 
 class ModelConfig(BaseModel):
@@ -31,8 +31,8 @@ class SpawnerRequest(BaseModel):
     )
 
     # Oneshot-mode fields
-    model_config_: Optional[ModelConfig] = Field(
-        None, alias="model_config", description="Model config for oneshot mode"
+    llm_config: Optional[ModelConfig] = Field(
+        None, description="Model config for oneshot mode"
     )
 
-    model_config = {"populate_by_name": True}
+    model_config = ConfigDict(populate_by_name=True)

@@ -166,7 +166,7 @@ class TestOpenClawAdapterRunOnce:
         with patch.object(adapter._client, "post", side_effect=capture_post):
             adapter.run_once(
                 make_oneshot_request(
-                    model_config=ModelConfig(model="override-model", temperature=0.5)
+                    llm_config=ModelConfig(model="override-model", temperature=0.5)
                 )
             )
 

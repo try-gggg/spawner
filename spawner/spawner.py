@@ -48,6 +48,23 @@ class Spawner:
         self._normalizer = ResultNormalizer()
         self._bridge = SessionBridge()
 
+    def close(self) -> None:
+        """Close the adapter and release any held resources."""
+        if hasattr(self._adapter, "close"):
+            self._adapter.close()
+
+    def __enter__(self) -> "Spawner":
+        return self
+
+    def __exit__(self, *args: object) -> None:
+        self.close()
+
+    def __del__(self) -> None:
+        try:
+            self.close()
+        except Exception:
+            pass
+
     def _build_adapter(self) -> AbstractAdapter:
         """Build adapter from config."""
         if self._config.adapter == "mock":

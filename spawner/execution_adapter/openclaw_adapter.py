@@ -85,8 +85,8 @@ class OpenClawAdapter(AbstractAdapter):
     def run_once(self, request: SpawnerRequest) -> SpawnResult:
         """POST /api/chat/completions (OpenAI-compatible) and return SpawnResult."""
         model = self._config.model
-        if request.model_config_ and request.model_config_.model:
-            model = request.model_config_.model
+        if request.llm_config and request.llm_config.model:
+            model = request.llm_config.model
 
         messages: list[dict[str, str]] = []
         if request.context:
@@ -94,11 +94,11 @@ class OpenClawAdapter(AbstractAdapter):
         messages.append({"role": "user", "content": request.instruction})
 
         payload: dict[str, Any] = {"model": model, "messages": messages}
-        if request.model_config_:
-            if request.model_config_.temperature is not None:
-                payload["temperature"] = request.model_config_.temperature
-            if request.model_config_.max_tokens is not None:
-                payload["max_tokens"] = request.model_config_.max_tokens
+        if request.llm_config:
+            if request.llm_config.temperature is not None:
+                payload["temperature"] = request.llm_config.temperature
+            if request.llm_config.max_tokens is not None:
+                payload["max_tokens"] = request.llm_config.max_tokens
 
         started_at = datetime.now(timezone.utc)
         try:
