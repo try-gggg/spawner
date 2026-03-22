@@ -2,7 +2,7 @@
 
 from typing import Literal, Optional
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 ContextIsolation = Literal["full", "task-only", "inherit"]
 
@@ -19,8 +19,10 @@ class ContextPolicy(BaseModel):
 
         skills_allowlist:
             Explicit list of skill names the child may load.
-            Empty list = no skills loaded.
-            None = inherit from parent (only meaningful with isolation="inherit").
+            Empty list (``[]``) = no skills loaded.
+            ``None`` = inherit from parent; only meaningful with ``isolation="inherit"``.
+            When ``isolation`` is **not** ``"inherit"``, the validator coerces ``None``
+            to ``[]`` so callers never receive an ambiguous ``None`` in non-inherit mode.
 
         system_prompt_override:
             Replace the child's entire system prompt.
@@ -32,6 +34,17 @@ class ContextPolicy(BaseModel):
     """
 
     isolation: ContextIsolation = "task-only"
-    skills_allowlist: Optional[list[str]] = Field(default_factory=list)
+    skills_allowlist: Optional[list[str]] = None  # None = inherit (only valid with isolation="inherit")
     system_prompt_override: Optional[str] = None
     max_context_tokens: Optional[int] = None
+
+    @model_validator(mode="after")
+    def _default_allowlist(self) -> "ContextPolicy":
+        """Coerce skills_allowlist=None to [] for non-inherit isolation modes.
+
+        This prevents callers from mistaking an absent allowlist for "inherit"
+        when the isolation mode does not support inheritance.
+        """
+        if self.skills_allowlist is None and self.isolation != "inherit":
+            self.skills_allowlist = []
+        return self

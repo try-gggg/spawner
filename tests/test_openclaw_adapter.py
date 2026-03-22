@@ -127,7 +127,7 @@ class TestOpenClawAdapterSpawnAgent:
             result = adapter.spawn_agent(make_agent_request())
 
         assert result.status == ExecutionStatus.FAILED
-        assert "Request error" in result.error or "timed out" in result.error.lower()
+        assert "Request error" in result.error
 
 
 class TestOpenClawAdapterRunOnce:
@@ -234,7 +234,7 @@ class TestOpenClawAdapterRunOnce:
             result = adapter.run_once(make_oneshot_request())
 
         assert result.status == ExecutionStatus.FAILED
-        assert "Request error" in result.error or "timed out" in result.error.lower()
+        assert "Request error" in result.error
 
 
 class TestOpenClawAdapterGetStatus:
@@ -398,7 +398,81 @@ class TestOpenClawAdapterContextPolicy:
         with patch.object(adapter._client, "post", side_effect=capture_post):
             adapter.spawn_agent(req)
 
-        assert "allowedSkills" not in captured["payload"]
+        payload = captured["payload"]
+        assert "allowedSkills" not in payload
+        assert "contextPolicy" in payload
+        assert "isolation" in payload["contextPolicy"]
+        assert "skillsAllowlist" in payload["contextPolicy"]
+
+    def test_spawn_agent_sends_max_context_tokens_when_set(self) -> None:
+        """spawn_agent() includes maxContextTokens in payload when max_context_tokens is set."""
+        from spawner.models import ContextPolicy, SpawnerRequest
+
+        adapter, captured, capture_post = self._make_capture_adapter()
+        req = SpawnerRequest(
+            mode="agent",
+            instruction="Do something",
+            context_policy=ContextPolicy(isolation="task-only", max_context_tokens=512),
+        )
+
+        with patch.object(adapter._client, "post", side_effect=capture_post):
+            adapter.spawn_agent(req)
+
+        assert captured["payload"]["maxContextTokens"] == 512
+
+    def test_spawn_agent_omits_max_context_tokens_when_none(self) -> None:
+        """spawn_agent() does not include maxContextTokens when max_context_tokens is None."""
+        from spawner.models import ContextPolicy, SpawnerRequest
+
+        adapter, captured, capture_post = self._make_capture_adapter()
+        req = SpawnerRequest(
+            mode="agent",
+            instruction="Do something",
+            context_policy=ContextPolicy(isolation="task-only", max_context_tokens=None),
+        )
+
+        with patch.object(adapter._client, "post", side_effect=capture_post):
+            adapter.spawn_agent(req)
+
+        assert "maxContextTokens" not in captured["payload"]
+
+    def test_spawn_agent_full_isolation_with_skills(self) -> None:
+        """spawn_agent() correctly sends full isolation with a non-empty skillsAllowlist."""
+        from spawner.models import ContextPolicy, SpawnerRequest
+
+        adapter, captured, capture_post = self._make_capture_adapter()
+        req = SpawnerRequest(
+            mode="agent",
+            instruction="Do something",
+            context_policy=ContextPolicy(
+                isolation="full",
+                skills_allowlist=["state-logger", "flow-core"],
+            ),
+        )
+
+        with patch.object(adapter._client, "post", side_effect=capture_post):
+            adapter.spawn_agent(req)
+
+        assert captured["payload"]["contextPolicy"]["isolation"] == "full"
+        assert captured["payload"]["contextPolicy"]["skillsAllowlist"] == ["state-logger", "flow-core"]
+
+    def test_spawn_agent_inherit_isolation_with_none_allowlist(self) -> None:
+        """spawn_agent() sends empty skillsAllowlist when skills_allowlist is None (inherit mode)."""
+        from spawner.models import ContextPolicy, SpawnerRequest
+
+        adapter, captured, capture_post = self._make_capture_adapter()
+        # isolation="inherit" with skills_allowlist=None: validator does NOT coerce None → []
+        # The adapter coerces None → [] when building the payload.
+        req = SpawnerRequest(
+            mode="agent",
+            instruction="Do something",
+            context_policy=ContextPolicy(isolation="inherit", skills_allowlist=None),
+        )
+
+        with patch.object(adapter._client, "post", side_effect=capture_post):
+            adapter.spawn_agent(req)
+
+        assert captured["payload"]["contextPolicy"]["skillsAllowlist"] == []
 
 
 class TestHelperFunctions:

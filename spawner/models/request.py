@@ -50,14 +50,15 @@ class SpawnerRequest(BaseModel):
 
     @model_validator(mode="after")
     def _migrate_allowed_skills(self) -> "SpawnerRequest":
-        if self.allowed_skills and not self.context_policy.skills_allowlist:
+        if self.allowed_skills:
             import warnings
             warnings.warn(
                 "SpawnerRequest.allowed_skills is deprecated. Use context_policy.skills_allowlist.",
                 DeprecationWarning,
                 stacklevel=2,
             )
-            self.context_policy = self.context_policy.model_copy(
-                update={"skills_allowlist": self.allowed_skills}
-            )
+            if not self.context_policy.skills_allowlist:
+                self.context_policy = self.context_policy.model_copy(
+                    update={"skills_allowlist": self.allowed_skills}
+                )
         return self

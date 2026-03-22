@@ -23,6 +23,11 @@ interface ContextPolicy {
   maxContextTokens?: number | null;
 }
 
+/** Extends the base Context with the optional currentTask node set by the spawner. */
+interface ExtendedContext extends Context {
+  currentTask?: Message;
+}
+
 class ClawTowerContextEngine {
   private config: ClawTowerContextEngineConfig;
 
@@ -39,8 +44,15 @@ class ClawTowerContextEngine {
   }
 
   async assemble(budget: TokenBudget): Promise<AssembledContext> {
-    // Delegate to default sliding-window assembly for non-spawn turns.
-    throw new Error("assemble() must be delegated to LegacyContextEngine — not overridden here.");
+    // ClawTowerContextEngine does not manage assembly — it only controls
+    // subagent spawn context. Assembly is handled by the platform default.
+    // Return an empty context; OpenClaw falls back to its default assembler
+    // when the result is empty.
+    return {
+      system: "",
+      messages: [],
+      tokenEstimate: 0,
+    };
   }
 
   async compact(): Promise<void> {
@@ -79,18 +91,21 @@ class ClawTowerContextEngine {
           parentSessionId: parentContext.sessionId,
           skillsAllowlist: policy.skillsAllowlist ?? [],
           systemPromptOverride: policy.systemPromptOverride ?? null,
+          maxContextTokens: policy.maxContextTokens ?? null,
         },
       };
     }
 
     // "task-only": pass only the current task node.
-    const taskNode = (parentContext as any).currentTask;
+    const extCtx = parentContext as ExtendedContext;
+    const taskNode = extCtx.currentTask;
     return {
       messages: taskNode ? [taskNode] : [],
       metadata: {
         parentSessionId: parentContext.sessionId,
         skillsAllowlist: policy.skillsAllowlist ?? [],
         systemPromptOverride: policy.systemPromptOverride ?? null,
+        maxContextTokens: policy.maxContextTokens ?? null,
       },
     };
   }
