@@ -4,10 +4,16 @@ from typing import Optional
 
 from .config import SpawnerConfig
 from .execution_adapter import AbstractAdapter, MockAdapter, OpenClawAdapter
-from .models import SpawnResult, SpawnerRequest, StatusResult
-from .result_normalizer import ResultNormalizer
+from .models import ExecutionStatus, SpawnResult, SpawnerRequest, StatusResult
 from .session_bridge import SessionBridge
 from .status_manager import StatusManager
+
+_TERMINAL = {
+    ExecutionStatus.COMPLETED,
+    ExecutionStatus.FAILED,
+    ExecutionStatus.CANCELLED,
+    ExecutionStatus.TIMEOUT,
+}
 
 
 class Spawner:
@@ -45,7 +51,6 @@ class Spawner:
         self._config = config or SpawnerConfig()
         self._adapter = adapter or self._build_adapter()
         self._status_manager = StatusManager()
-        self._normalizer = ResultNormalizer()
         self._bridge = SessionBridge()
 
     def close(self) -> None:

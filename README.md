@@ -41,6 +41,15 @@ result = spawner.run_once(SpawnerRequest(
 ))
 print(result.summary)  # LLM response text
 
+# One-shot with explicit model config (llm_config)
+from spawner.models.request import ModelConfig
+result = spawner.run_once(SpawnerRequest(
+    mode="oneshot",
+    instruction="Summarise this in one sentence.",
+    llm_config=ModelConfig(model="claude-3-5-sonnet-latest", temperature=0.3),
+))
+print(result.summary)
+
 # Check status
 status = spawner.get_status(result.execution_id)
 print(status.progress)  # 0.0 – 1.0
@@ -50,6 +59,23 @@ final = spawner.get_final_result(result.execution_id)
 print(final.outputs)
 ```
 
+### Context Manager
+
+`Spawner` supports context manager usage for automatic resource cleanup:
+
+```python
+from spawner import Spawner, SpawnerConfig, SpawnerRequest
+
+config = SpawnerConfig(adapter="mock")
+with Spawner(config=config) as sp:
+    result = sp.run_once(SpawnerRequest(
+        mode="oneshot",
+        instruction="What is 2 + 2?",
+    ))
+    print(result.summary)
+# HTTP client is automatically closed on exit
+```
+
 ## Configuration
 
 All config values can be overridden via environment variables:
@@ -57,7 +83,7 @@ All config values can be overridden via environment variables:
 | Env var | Default | Description |
 |---|---|---|
 | `SPAWNER_BACKEND_URL` | `http://localhost:4717` | OpenClaw gateway URL |
-| `SPAWNER_MODEL` | `claude-3-5-haiku-latest` | Default model for `run_once` |
+| `SPAWNER_MODEL` | `default` | Default model for `run_once`; use `default` to let OpenClaw resolve via routing config |
 | `SPAWNER_ADAPTER` | `openclaw` | Adapter: `mock` or `openclaw` |
 | `SPAWNER_HTTP_TIMEOUT` | `60.0` | HTTP timeout in seconds |
 | `SPAWNER_DEFAULT_TIMEOUT_MIN` | `30` | Default agent timeout in minutes |

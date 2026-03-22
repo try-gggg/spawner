@@ -223,6 +223,19 @@ class TestOpenClawAdapterRunOnce:
 
         assert result.summary is None
 
+    def test_timeout_exception_returns_failed(self) -> None:
+        """httpx.TimeoutException is a subclass of RequestError and should be caught by run_once."""
+        config = make_config()
+        adapter = OpenClawAdapter(config=config)
+
+        with patch.object(
+            adapter._client, "post", side_effect=httpx.TimeoutException("Request timed out")
+        ):
+            result = adapter.run_once(make_oneshot_request())
+
+        assert result.status == ExecutionStatus.FAILED
+        assert "Request error" in result.error or "timed out" in result.error.lower()
+
 
 class TestOpenClawAdapterGetStatus:
     def test_successful_status(self) -> None:
