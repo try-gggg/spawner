@@ -39,7 +39,7 @@ class MockAdapter(AbstractAdapter):
             mode="agent",
             status=status,
             summary="Mock agent completed successfully" if not self._fail else None,
-            outputs=["mock_output.txt"] if not self._fail else None,
+            outputs={"artifact": "mock_output.txt"} if not self._fail else None,
             error="Mock failure" if self._fail else None,
             started_at=now,
             ended_at=now,

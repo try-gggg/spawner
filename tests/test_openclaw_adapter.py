@@ -274,7 +274,7 @@ class TestOpenClawAdapterGetFinalResult:
             "status": "completed",
             "mode": "agent",
             "summary": "All done!",
-            "outputs": ["result.txt"],
+            "outputs": {"result": "result.txt"},
         }
         with patch.object(adapter._client, "get", return_value=mock_response(200, response_data)):
             result = adapter.get_final_result("exec-456")
@@ -282,7 +282,7 @@ class TestOpenClawAdapterGetFinalResult:
         assert result.execution_id == "exec-456"
         assert result.status == ExecutionStatus.COMPLETED
         assert result.summary == "All done!"
-        assert result.outputs == ["result.txt"]
+        assert result.outputs == {"result": "result.txt"}
 
     def test_error_returns_failed(self) -> None:
         config = make_config()

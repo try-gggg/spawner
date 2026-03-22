@@ -13,11 +13,11 @@ def normalizer() -> ResultNormalizer:
 
 class TestNormalizeAgentResponse:
     def test_completed_status(self, normalizer: ResultNormalizer) -> None:
-        raw = {"status": "completed", "summary": "Done!", "outputs": ["file.txt"]}
+        raw = {"status": "completed", "summary": "Done!", "outputs": {"file": "file.txt"}}
         result = normalizer.normalize_agent_response(raw, "exec-1")
         assert result.status == ExecutionStatus.COMPLETED
         assert result.summary == "Done!"
-        assert result.outputs == ["file.txt"]
+        assert result.outputs == {"file": "file.txt"}
         assert result.execution_id == "exec-1"
         assert result.mode == "agent"
 
@@ -39,9 +39,9 @@ class TestNormalizeAgentResponse:
         assert result.summary == "Fallback message"
 
     def test_uses_artifacts_as_outputs_fallback(self, normalizer: ResultNormalizer) -> None:
-        raw = {"status": "completed", "artifacts": ["art.png"]}
+        raw = {"status": "completed", "artifacts": {"image": "art.png"}}
         result = normalizer.normalize_agent_response(raw, "exec-5")
-        assert result.outputs == ["art.png"]
+        assert result.outputs == {"image": "art.png"}
 
 
 class TestNormalizeOneshotResponse:
@@ -74,13 +74,13 @@ class TestNormalizeFinalResult:
             "status": "completed",
             "mode": "agent",
             "summary": "All done",
-            "outputs": ["output.json"],
+            "outputs": {"result": "output.json"},
         }
         result = normalizer.normalize_final_result(raw, "final-1")
         assert result.status == ExecutionStatus.COMPLETED
         assert result.mode == "agent"
         assert result.summary == "All done"
-        assert result.outputs == ["output.json"]
+        assert result.outputs == {"result": "output.json"}
 
     def test_failed_result(self, normalizer: ResultNormalizer) -> None:
         raw = {"status": "failed", "error": "Timeout exceeded"}
