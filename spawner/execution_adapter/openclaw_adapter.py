@@ -40,8 +40,15 @@ class OpenClawAdapter(AbstractAdapter):
         }
         if request.context:
             payload["task"] = f"{request.context}\n\n{request.instruction}"
-        if request.allowed_skills:
-            payload["allowedSkills"] = request.allowed_skills
+        policy = request.context_policy
+        payload["contextPolicy"] = {
+            "isolation": policy.isolation,
+            "skillsAllowlist": policy.skills_allowlist if policy.skills_allowlist is not None else [],
+        }
+        if policy.system_prompt_override is not None:
+            payload["systemPrompt"] = policy.system_prompt_override
+        if policy.max_context_tokens is not None:
+            payload["maxContextTokens"] = policy.max_context_tokens
         if request.scope:
             payload["scope"] = request.scope
         if request.expected_outputs:
@@ -95,6 +102,25 @@ class OpenClawAdapter(AbstractAdapter):
         messages.append({"role": "user", "content": request.instruction})
 
         payload: dict[str, Any] = {"model": model, "messages": messages}
+
+        policy = request.context_policy
+
+        # Apply system_prompt_override if set (replaces context-based system message)
+        if policy.system_prompt_override is not None:
+            # Replace any existing system message
+            messages = [m for m in messages if m["role"] != "system"]
+            messages.insert(0, {"role": "system", "content": policy.system_prompt_override})
+            payload["messages"] = messages
+
+        # skills_allowlist and isolation are informational for one-shot (no session to isolate),
+        # but include them in payload for gateway awareness
+        payload["contextPolicy"] = {
+            "isolation": policy.isolation,
+            "skillsAllowlist": policy.skills_allowlist if policy.skills_allowlist is not None else [],
+        }
+        if policy.max_context_tokens is not None:
+            payload["maxContextTokens"] = policy.max_context_tokens
+
         if request.llm_config:
             if request.llm_config.temperature is not None:
                 payload["temperature"] = request.llm_config.temperature
@@ -182,9 +208,11 @@ class OpenClawAdapter(AbstractAdapter):
             resp.raise_for_status()
             data = resp.json()
         except (httpx.HTTPStatusError, httpx.RequestError) as exc:
+            # Use "unknown" because we cannot determine the mode (agent vs oneshot)
+            # from an error response — the gateway never confirmed the execution mode.
             return SpawnResult(
                 execution_id=execution_id,
-                mode="agent",
+                mode="unknown",
                 status=ExecutionStatus.FAILED,
                 error=str(exc),
                 ended_at=datetime.now(timezone.utc),

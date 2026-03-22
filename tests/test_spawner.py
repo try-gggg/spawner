@@ -122,14 +122,16 @@ class TestSpawnerGetStatus:
         assert s1.status == s2.status == ExecutionStatus.COMPLETED
 
     def test_delayed_adapter_hits_adapter(self) -> None:
-        """Non-terminal status should query the adapter."""
+        """Non-terminal status should query the live adapter, not the cache."""
         adapter = MockAdapter(delay_status=True)
         sp = Spawner(adapter=adapter)
-        result = sp.spawn_agent(agent_request())
-        # Status is COMPLETED (terminal) from spawn_agent call;
-        # so first get_status call returns cached
-        status = sp.get_status(result.execution_id)
-        assert status.status == ExecutionStatus.COMPLETED
+        # Use an ID that was never spawned through the Spawner, so nothing is
+        # cached as terminal. The status_manager has no entry for this ID, so
+        # get_status() falls through to the live adapter, which returns RUNNING
+        # on the first call (delay_status=True).
+        unknown_id = "mock-agent-not-in-cache"
+        status = sp.get_status(unknown_id)
+        assert status.status == ExecutionStatus.RUNNING
 
 
 class TestSpawnerGetFinalResult:
@@ -180,3 +182,70 @@ class TestSpawnerClose:
         sp = Spawner(adapter=mock_adapter)
         sp.close()
         assert mock_adapter.close.called
+
+
+class TestContextPolicy:
+    """Tests for ContextPolicy model and SpawnerRequest integration."""
+
+    def test_spawner_request_default_context_policy(self) -> None:
+        """SpawnerRequest defaults to task-only isolation with empty skills_allowlist."""
+        from spawner.models import SpawnerRequest
+
+        req = SpawnerRequest(instruction="do something")
+        assert req.context_policy.isolation == "task-only"
+        assert req.context_policy.skills_allowlist == []
+
+    def test_spawner_request_allowed_skills_deprecated(self) -> None:
+        """allowed_skills triggers DeprecationWarning and migrates to context_policy."""
+        import warnings
+
+        from spawner.models import SpawnerRequest
+
+        with warnings.catch_warnings(record=True) as w:
+            warnings.simplefilter("always")
+            req = SpawnerRequest(instruction="do something", allowed_skills=["skill-a"])
+
+        assert any(issubclass(warning.category, DeprecationWarning) for warning in w)
+        assert req.context_policy.skills_allowlist == ["skill-a"]
+
+    def test_context_policy_full_isolation(self) -> None:
+        """ContextPolicy with isolation=full is valid and has empty skills by default."""
+        from spawner.models import ContextPolicy
+
+        policy = ContextPolicy(isolation="full")
+        assert policy.isolation == "full"
+        assert policy.skills_allowlist == []
+
+    def test_context_policy_inherit_isolation(self) -> None:
+        """ContextPolicy with isolation=inherit is valid."""
+        from spawner.models import ContextPolicy
+
+        policy = ContextPolicy(isolation="inherit")
+        assert policy.isolation == "inherit"
+
+    def test_allowed_skills_not_migrated_when_context_policy_already_set(self) -> None:
+        """allowed_skills does not overwrite an explicitly set skills_allowlist."""
+        import warnings
+
+        from spawner.models import ContextPolicy, SpawnerRequest
+
+        with warnings.catch_warnings(record=True) as w:
+            warnings.simplefilter("always")
+            req = SpawnerRequest(
+                instruction="do something",
+                allowed_skills=["old-skill"],
+                context_policy=ContextPolicy(skills_allowlist=["new-skill"]),
+            )
+
+        # Warning still fires (deprecated field was provided)
+        assert any(issubclass(warning.category, DeprecationWarning) for warning in w)
+        # But existing explicit value wins — not overwritten
+        assert req.context_policy.skills_allowlist == ["new-skill"]
+
+    def test_context_policy_system_prompt_override(self) -> None:
+        """ContextPolicy stores system_prompt_override correctly."""
+        from spawner.models import ContextPolicy
+
+        policy = ContextPolicy(system_prompt_override="You are a validator.")
+        assert policy.system_prompt_override == "You are a validator."
+        assert policy.isolation == "task-only"
