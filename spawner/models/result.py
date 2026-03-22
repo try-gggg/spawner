@@ -15,7 +15,7 @@ class SpawnResult(BaseModel):
     mode: str = Field(..., description="Execution mode: agent or oneshot")
     status: ExecutionStatus = Field(..., description="Final execution status")
     summary: Optional[str] = Field(None, description="Short summary of what was done")
-    outputs: Optional[list[str]] = Field(None, description="Output artifacts produced")
+    outputs: Optional[dict[str, Any]] = Field(None, description="Output artifacts as key-value pairs")
     error: Optional[str] = Field(None, description="Error message if failed")
     started_at: Optional[datetime] = Field(None, description="When execution started")
     ended_at: Optional[datetime] = Field(None, description="When execution ended")
