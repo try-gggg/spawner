@@ -92,7 +92,7 @@ class TestOpenClawAdapterRunOnce:
     def test_successful_run_once(self) -> None:
         """run_once returns COMPLETED with summary from choices[0].message.content."""
         config = make_config()
-        adapter = OpenClawAdapter(config=config)
+        adapter = OpenClawAdapter(config=config, skip_probe=True)
 
         respx.post(f"{BASE_URL}/v1/chat/completions").mock(
             return_value=httpx.Response(200, json=completions_response("Paris."))
@@ -111,7 +111,7 @@ class TestOpenClawAdapterRunOnce:
     def test_run_once_uses_default_model(self) -> None:
         """run_once sends config.model in the request body."""
         config = make_config(model="my-custom-model")
-        adapter = OpenClawAdapter(config=config)
+        adapter = OpenClawAdapter(config=config, skip_probe=True)
 
         route = respx.post(f"{BASE_URL}/v1/chat/completions").mock(
             return_value=httpx.Response(200, json=completions_response())
@@ -126,7 +126,7 @@ class TestOpenClawAdapterRunOnce:
     def test_run_once_default_model_falls_back_to_openclaw_main(self) -> None:
         """When config.model == 'default', adapter uses 'openclaw:main'."""
         config = make_config(model="default")
-        adapter = OpenClawAdapter(config=config)
+        adapter = OpenClawAdapter(config=config, skip_probe=True)
 
         route = respx.post(f"{BASE_URL}/v1/chat/completions").mock(
             return_value=httpx.Response(200, json=completions_response())
@@ -143,7 +143,7 @@ class TestOpenClawAdapterRunOnce:
         from spawner.models import ModelConfig
 
         config = make_config(model="default-model")
-        adapter = OpenClawAdapter(config=config)
+        adapter = OpenClawAdapter(config=config, skip_probe=True)
 
         route = respx.post(f"{BASE_URL}/v1/chat/completions").mock(
             return_value=httpx.Response(200, json=completions_response())
@@ -160,7 +160,7 @@ class TestOpenClawAdapterRunOnce:
         from spawner.models import ModelConfig
 
         config = make_config()
-        adapter = OpenClawAdapter(config=config)
+        adapter = OpenClawAdapter(config=config, skip_probe=True)
 
         route = respx.post(f"{BASE_URL}/v1/chat/completions").mock(
             return_value=httpx.Response(200, json=completions_response())
@@ -178,7 +178,7 @@ class TestOpenClawAdapterRunOnce:
     def test_run_once_context_becomes_system_message(self) -> None:
         """When context is set, it becomes a system message before the user message."""
         config = make_config()
-        adapter = OpenClawAdapter(config=config)
+        adapter = OpenClawAdapter(config=config, skip_probe=True)
 
         route = respx.post(f"{BASE_URL}/v1/chat/completions").mock(
             return_value=httpx.Response(200, json=completions_response())
@@ -198,7 +198,7 @@ class TestOpenClawAdapterRunOnce:
         from spawner.models import ContextPolicy
 
         config = make_config()
-        adapter = OpenClawAdapter(config=config)
+        adapter = OpenClawAdapter(config=config, skip_probe=True)
 
         route = respx.post(f"{BASE_URL}/v1/chat/completions").mock(
             return_value=httpx.Response(200, json=completions_response())
@@ -221,7 +221,7 @@ class TestOpenClawAdapterRunOnce:
     def test_run_once_no_context_no_system_message(self) -> None:
         """When no context is set, no system message is added."""
         config = make_config()
-        adapter = OpenClawAdapter(config=config)
+        adapter = OpenClawAdapter(config=config, skip_probe=True)
 
         route = respx.post(f"{BASE_URL}/v1/chat/completions").mock(
             return_value=httpx.Response(200, json=completions_response())
@@ -237,7 +237,7 @@ class TestOpenClawAdapterRunOnce:
     def test_run_once_empty_choices_returns_none_summary(self) -> None:
         """When choices is empty, summary is None."""
         config = make_config()
-        adapter = OpenClawAdapter(config=config)
+        adapter = OpenClawAdapter(config=config, skip_probe=True)
 
         respx.post(f"{BASE_URL}/v1/chat/completions").mock(
             return_value=httpx.Response(200, json={"choices": []})
@@ -252,7 +252,7 @@ class TestOpenClawAdapterRunOnce:
     def test_run_once_http_error_returns_failed(self) -> None:
         """HTTP error from gateway returns FAILED status without raising."""
         config = make_config()
-        adapter = OpenClawAdapter(config=config)
+        adapter = OpenClawAdapter(config=config, skip_probe=True)
 
         respx.post(f"{BASE_URL}/v1/chat/completions").mock(
             return_value=httpx.Response(500, text="Internal Server Error")
@@ -269,7 +269,7 @@ class TestOpenClawAdapterRunOnce:
     def test_run_once_429_returns_failed(self) -> None:
         """429 rate limit returns FAILED."""
         config = make_config()
-        adapter = OpenClawAdapter(config=config)
+        adapter = OpenClawAdapter(config=config, skip_probe=True)
 
         respx.post(f"{BASE_URL}/v1/chat/completions").mock(
             return_value=httpx.Response(429, text="Rate limited")
@@ -281,7 +281,7 @@ class TestOpenClawAdapterRunOnce:
     def test_run_once_network_error_returns_failed(self) -> None:
         """Network-level error returns FAILED without raising."""
         config = make_config()
-        adapter = OpenClawAdapter(config=config)
+        adapter = OpenClawAdapter(config=config, skip_probe=True)
 
         with respx.mock:
             respx.post(f"{BASE_URL}/v1/chat/completions").mock(
@@ -295,7 +295,7 @@ class TestOpenClawAdapterRunOnce:
     def test_run_once_timeout_returns_failed(self) -> None:
         """Timeout exception returns FAILED without raising."""
         config = make_config()
-        adapter = OpenClawAdapter(config=config)
+        adapter = OpenClawAdapter(config=config, skip_probe=True)
 
         with respx.mock:
             respx.post(f"{BASE_URL}/v1/chat/completions").mock(
@@ -310,7 +310,7 @@ class TestOpenClawAdapterRunOnce:
     def test_run_once_sends_auth_header(self) -> None:
         """run_once sends Authorization header with token."""
         config = make_config(token="my-secret-token")
-        adapter = OpenClawAdapter(config=config)
+        adapter = OpenClawAdapter(config=config, skip_probe=True)
 
         route = respx.post(f"{BASE_URL}/v1/chat/completions").mock(
             return_value=httpx.Response(200, json=completions_response())
@@ -325,7 +325,7 @@ class TestOpenClawAdapterRunOnce:
     def test_run_once_parses_json_outputs_when_expected_outputs_set(self) -> None:
         """When expected_outputs is set and content is JSON, outputs is populated."""
         config = make_config()
-        adapter = OpenClawAdapter(config=config)
+        adapter = OpenClawAdapter(config=config, skip_probe=True)
 
         content = json.dumps({"capital": "Paris", "country": "France"})
         respx.post(f"{BASE_URL}/v1/chat/completions").mock(
@@ -343,7 +343,7 @@ class TestOpenClawAdapterRunOnce:
     def test_run_once_no_outputs_when_expected_outputs_not_set(self) -> None:
         """When expected_outputs is not set, outputs is None even if content is JSON."""
         config = make_config()
-        adapter = OpenClawAdapter(config=config)
+        adapter = OpenClawAdapter(config=config, skip_probe=True)
 
         respx.post(f"{BASE_URL}/v1/chat/completions").mock(
             return_value=httpx.Response(200, json=completions_response('{"key": "val"}'))
@@ -356,7 +356,7 @@ class TestOpenClawAdapterRunOnce:
     def test_run_once_outputs_none_when_non_json_content(self) -> None:
         """When content is not JSON, outputs is None even with expected_outputs."""
         config = make_config()
-        adapter = OpenClawAdapter(config=config)
+        adapter = OpenClawAdapter(config=config, skip_probe=True)
 
         respx.post(f"{BASE_URL}/v1/chat/completions").mock(
             return_value=httpx.Response(200, json=completions_response("plain text answer"))
@@ -382,7 +382,7 @@ class TestOpenClawAdapterSpawnAgent:
         session by matching label == execution_id in sessions_list.
         """
         config = make_config()
-        adapter = OpenClawAdapter(config=config)
+        adapter = OpenClawAdapter(config=config, skip_probe=True)
 
         route = respx.post(f"{BASE_URL}/tools/invoke").mock(
             return_value=httpx.Response(200, json=spawn_response("run-abc123"))
@@ -407,7 +407,7 @@ class TestOpenClawAdapterSpawnAgent:
     def test_spawn_uses_uuid_when_run_id_missing(self) -> None:
         """When runId is absent, execution_id falls back to generated UUID."""
         config = make_config()
-        adapter = OpenClawAdapter(config=config)
+        adapter = OpenClawAdapter(config=config, skip_probe=True)
 
         respx.post(f"{BASE_URL}/tools/invoke").mock(
             return_value=httpx.Response(200, json={"ok": True, "result": {"details": {}}})
@@ -423,7 +423,7 @@ class TestOpenClawAdapterSpawnAgent:
     def test_spawn_sends_correct_tool_and_args(self) -> None:
         """spawn_agent POSTs sessions_spawn tool with correct args."""
         config = make_config()
-        adapter = OpenClawAdapter(config=config)
+        adapter = OpenClawAdapter(config=config, skip_probe=True)
 
         route = respx.post(f"{BASE_URL}/tools/invoke").mock(
             return_value=httpx.Response(200, json=spawn_response("run-1"))
@@ -443,7 +443,7 @@ class TestOpenClawAdapterSpawnAgent:
     def test_spawn_label_matches_execution_id(self) -> None:
         """The label in the spawn args matches the generated execution_id."""
         config = make_config()
-        adapter = OpenClawAdapter(config=config)
+        adapter = OpenClawAdapter(config=config, skip_probe=True)
 
         route = respx.post(f"{BASE_URL}/tools/invoke").mock(
             return_value=httpx.Response(200, json=spawn_response("run-99"))
@@ -459,7 +459,7 @@ class TestOpenClawAdapterSpawnAgent:
     def test_spawn_with_context_prepends_to_task(self) -> None:
         """context is prepended to instruction in the task field."""
         config = make_config()
-        adapter = OpenClawAdapter(config=config)
+        adapter = OpenClawAdapter(config=config, skip_probe=True)
 
         route = respx.post(f"{BASE_URL}/tools/invoke").mock(
             return_value=httpx.Response(200, json=spawn_response())
@@ -476,7 +476,7 @@ class TestOpenClawAdapterSpawnAgent:
     def test_spawn_http_error_returns_failed(self) -> None:
         """HTTP error returns FAILED SpawnResult without raising."""
         config = make_config()
-        adapter = OpenClawAdapter(config=config)
+        adapter = OpenClawAdapter(config=config, skip_probe=True)
 
         respx.post(f"{BASE_URL}/tools/invoke").mock(
             return_value=httpx.Response(500, text="Server Error")
@@ -491,7 +491,7 @@ class TestOpenClawAdapterSpawnAgent:
     def test_spawn_network_error_returns_failed(self) -> None:
         """Network-level error returns FAILED without raising."""
         config = make_config()
-        adapter = OpenClawAdapter(config=config)
+        adapter = OpenClawAdapter(config=config, skip_probe=True)
 
         with respx.mock:
             respx.post(f"{BASE_URL}/tools/invoke").mock(
@@ -505,7 +505,7 @@ class TestOpenClawAdapterSpawnAgent:
     def test_spawn_timeout_returns_failed(self) -> None:
         """Timeout exception returns FAILED without raising."""
         config = make_config()
-        adapter = OpenClawAdapter(config=config)
+        adapter = OpenClawAdapter(config=config, skip_probe=True)
 
         with respx.mock:
             respx.post(f"{BASE_URL}/tools/invoke").mock(
@@ -520,7 +520,7 @@ class TestOpenClawAdapterSpawnAgent:
     def test_spawn_sends_auth_header(self) -> None:
         """spawn_agent sends Authorization header with token."""
         config = make_config(token="agent-token")
-        adapter = OpenClawAdapter(config=config)
+        adapter = OpenClawAdapter(config=config, skip_probe=True)
 
         route = respx.post(f"{BASE_URL}/tools/invoke").mock(
             return_value=httpx.Response(200, json=spawn_response())
@@ -535,7 +535,7 @@ class TestOpenClawAdapterSpawnAgent:
     def test_spawn_default_timeout(self) -> None:
         """Default timeout_min=30 becomes 1800 runTimeoutSeconds."""
         config = make_config()
-        adapter = OpenClawAdapter(config=config)
+        adapter = OpenClawAdapter(config=config, skip_probe=True)
 
         route = respx.post(f"{BASE_URL}/tools/invoke").mock(
             return_value=httpx.Response(200, json=spawn_response())
@@ -550,7 +550,7 @@ class TestOpenClawAdapterSpawnAgent:
     def test_spawn_result_started_at_is_set(self) -> None:
         """spawn_agent result has started_at set."""
         config = make_config()
-        adapter = OpenClawAdapter(config=config)
+        adapter = OpenClawAdapter(config=config, skip_probe=True)
 
         respx.post(f"{BASE_URL}/tools/invoke").mock(
             return_value=httpx.Response(200, json=spawn_response())
@@ -569,7 +569,7 @@ class TestOpenClawAdapterGetStatus:
     def test_found_running_session(self) -> None:
         """get_status finds session by label and returns RUNNING (not aborted)."""
         config = make_config()
-        adapter = OpenClawAdapter(config=config)
+        adapter = OpenClawAdapter(config=config, skip_probe=True)
 
         execution_id = "exec-run-001"
         sessions = [
@@ -596,7 +596,7 @@ class TestOpenClawAdapterGetStatus:
         would have been removed. Found + not aborted = RUNNING.
         """
         config = make_config()
-        adapter = OpenClawAdapter(config=config)
+        adapter = OpenClawAdapter(config=config, skip_probe=True)
 
         execution_id = "exec-done-001"
         # Session still in list but with abortedLastRun=False → still RUNNING
@@ -620,7 +620,7 @@ class TestOpenClawAdapterGetStatus:
         means the subagent completed and was cleaned up.
         """
         config = make_config()
-        adapter = OpenClawAdapter(config=config)
+        adapter = OpenClawAdapter(config=config, skip_probe=True)
 
         respx.post(f"{BASE_URL}/tools/invoke").mock(
             return_value=httpx.Response(200, json=sessions_list_response([]))
@@ -633,7 +633,7 @@ class TestOpenClawAdapterGetStatus:
     def test_network_error_returns_running(self) -> None:
         """Network error returns RUNNING (optimistic) without raising."""
         config = make_config()
-        adapter = OpenClawAdapter(config=config)
+        adapter = OpenClawAdapter(config=config, skip_probe=True)
 
         with respx.mock:
             respx.post(f"{BASE_URL}/tools/invoke").mock(
@@ -648,7 +648,7 @@ class TestOpenClawAdapterGetStatus:
     def test_http_error_returns_running(self) -> None:
         """HTTP error on sessions_list returns RUNNING (optimistic) without raising."""
         config = make_config()
-        adapter = OpenClawAdapter(config=config)
+        adapter = OpenClawAdapter(config=config, skip_probe=True)
 
         respx.post(f"{BASE_URL}/tools/invoke").mock(
             return_value=httpx.Response(500, text="Server Error")
@@ -661,7 +661,7 @@ class TestOpenClawAdapterGetStatus:
     def test_sends_sessions_list_tool(self) -> None:
         """get_status sends sessions_list tool to /tools/invoke."""
         config = make_config()
-        adapter = OpenClawAdapter(config=config)
+        adapter = OpenClawAdapter(config=config, skip_probe=True)
 
         route = respx.post(f"{BASE_URL}/tools/invoke").mock(
             return_value=httpx.Response(200, json=sessions_list_response([]))
@@ -677,7 +677,7 @@ class TestOpenClawAdapterGetStatus:
     def test_sends_auth_header(self) -> None:
         """get_status sends Authorization header."""
         config = make_config(token="status-token")
-        adapter = OpenClawAdapter(config=config)
+        adapter = OpenClawAdapter(config=config, skip_probe=True)
 
         route = respx.post(f"{BASE_URL}/tools/invoke").mock(
             return_value=httpx.Response(200, json=sessions_list_response([]))
@@ -692,7 +692,7 @@ class TestOpenClawAdapterGetStatus:
     def test_failed_session(self) -> None:
         """get_status returns FAILED when session has abortedLastRun=True."""
         config = make_config()
-        adapter = OpenClawAdapter(config=config)
+        adapter = OpenClawAdapter(config=config, skip_probe=True)
 
         execution_id = "exec-fail-001"
         # abortedLastRun=True indicates the session failed/was aborted
@@ -709,7 +709,7 @@ class TestOpenClawAdapterGetStatus:
     def test_cancelled_session(self) -> None:
         """get_status returns FAILED when session has abortedLastRun=True (cancelled maps to FAILED)."""
         config = make_config()
-        adapter = OpenClawAdapter(config=config)
+        adapter = OpenClawAdapter(config=config, skip_probe=True)
 
         execution_id = "exec-cancel-001"
         sessions = [{"label": execution_id, "abortedLastRun": True}]
@@ -726,7 +726,7 @@ class TestOpenClawAdapterGetStatus:
     def test_timestamps_parsed_from_session(self) -> None:
         """get_status parses ISO timestamps from session data."""
         config = make_config()
-        adapter = OpenClawAdapter(config=config)
+        adapter = OpenClawAdapter(config=config, skip_probe=True)
 
         execution_id = "exec-ts-001"
         sessions = [
@@ -752,7 +752,7 @@ class TestOpenClawAdapterGetStatus:
     def test_snake_case_timestamps_parsed(self) -> None:
         """get_status also handles snake_case timestamp keys."""
         config = make_config()
-        adapter = OpenClawAdapter(config=config)
+        adapter = OpenClawAdapter(config=config, skip_probe=True)
 
         execution_id = "exec-snake-001"
         sessions = [
@@ -781,7 +781,7 @@ class TestOpenClawAdapterGetFinalResult:
     def test_completed_result_no_transcript(self, tmp_path) -> None:
         """get_final_result falls back to COMPLETED via get_status when no transcript path."""
         config = make_config()
-        adapter = OpenClawAdapter(config=config)
+        adapter = OpenClawAdapter(config=config, skip_probe=True)
 
         execution_id = "exec-final-001"
         # Session without transcriptPath — triggers fallback to get_status
@@ -812,7 +812,7 @@ class TestOpenClawAdapterGetFinalResult:
     def test_completed_result_with_transcript(self, tmp_path) -> None:
         """get_final_result reads transcript and extracts last assistant message."""
         config = make_config()
-        adapter = OpenClawAdapter(config=config)
+        adapter = OpenClawAdapter(config=config, skip_probe=True)
 
         # Create a mock transcript
         transcript_file = tmp_path / "session.jsonl"
@@ -864,7 +864,7 @@ class TestOpenClawAdapterGetFinalResult:
     def test_failed_result(self) -> None:
         """get_final_result returns FAILED when session has abortedLastRun=True."""
         config = make_config()
-        adapter = OpenClawAdapter(config=config)
+        adapter = OpenClawAdapter(config=config, skip_probe=True)
 
         execution_id = "exec-final-fail"
         # Session with abortedLastRun=True but no transcriptPath → fallback to get_status
@@ -885,7 +885,7 @@ class TestOpenClawAdapterGetFinalResult:
     def test_still_running_returns_running(self) -> None:
         """get_final_result returns RUNNING when session is still active (not aborted)."""
         config = make_config()
-        adapter = OpenClawAdapter(config=config)
+        adapter = OpenClawAdapter(config=config, skip_probe=True)
 
         execution_id = "exec-still-run"
         sessions = [{"label": execution_id, "abortedLastRun": False}]
@@ -903,7 +903,7 @@ class TestOpenClawAdapterGetFinalResult:
     def test_network_error_returns_agent_result(self) -> None:
         """Network error returns a result (COMPLETED or FAILED) without raising."""
         config = make_config()
-        adapter = OpenClawAdapter(config=config)
+        adapter = OpenClawAdapter(config=config, skip_probe=True)
 
         with respx.mock:
             respx.post(f"{BASE_URL}/tools/invoke").mock(
@@ -921,7 +921,7 @@ class TestOpenClawAdapterGetFinalResult:
         get_status returns COMPLETED for not-found sessions (they've finished).
         """
         config = make_config()
-        adapter = OpenClawAdapter(config=config)
+        adapter = OpenClawAdapter(config=config, skip_probe=True)
 
         # First call: sessions_list for transcript lookup → session with no transcript
         # get_status fallback → session not found → COMPLETED
@@ -947,7 +947,7 @@ class TestOpenClawAdapterAuth:
         """When token is empty and env var is absent, no Authorization header is sent."""
         monkeypatch.delenv("OPENCLAW_GATEWAY_TOKEN", raising=False)
         config = make_config(token="")
-        adapter = OpenClawAdapter(config=config)
+        adapter = OpenClawAdapter(config=config, skip_probe=True)
 
         route = respx.post(f"{BASE_URL}/v1/chat/completions").mock(
             return_value=httpx.Response(200, json=completions_response())
@@ -962,14 +962,14 @@ class TestOpenClawAdapterAuth:
         """When config.token is empty, OPENCLAW_GATEWAY_TOKEN env var is used."""
         monkeypatch.setenv("OPENCLAW_GATEWAY_TOKEN", "env-token-123")
         config = make_config(token="")
-        adapter = OpenClawAdapter(config=config)
+        adapter = OpenClawAdapter(config=config, skip_probe=True)
         assert adapter._token == "env-token-123"
 
     def test_config_token_overrides_env_var(self, monkeypatch) -> None:
         """Config token takes priority over env var."""
         monkeypatch.setenv("OPENCLAW_GATEWAY_TOKEN", "env-token")
         config = make_config(token="config-token")
-        adapter = OpenClawAdapter(config=config)
+        adapter = OpenClawAdapter(config=config, skip_probe=True)
         assert adapter._token == "config-token"
 
 
@@ -981,15 +981,58 @@ class TestOpenClawAdapterClose:
     def test_close_closes_client(self) -> None:
         """close() closes the underlying httpx client."""
         config = make_config()
-        adapter = OpenClawAdapter(config=config)
+        adapter = OpenClawAdapter(config=config, skip_probe=True)
         # Should not raise
         adapter.close()
 
     def test_context_manager(self) -> None:
         """Can be used as a context manager."""
         config = make_config()
-        with OpenClawAdapter(config=config) as adapter:
+        with OpenClawAdapter(config=config, skip_probe=True) as adapter:
             assert adapter is not None
+
+
+# ---------------------------------------------------------------------------
+# TestCapabilityProbe
+# ---------------------------------------------------------------------------
+
+class TestCapabilityProbe:
+    def test_probe_succeeds_when_gateway_healthy(self) -> None:
+        """Probe passes when /health returns 200."""
+        config = SpawnerConfig(backend_url="http://test-gateway:18789", token="tok")
+        with respx.mock:
+            respx.get("http://test-gateway:18789/health").mock(
+                return_value=httpx.Response(200, json={"status": "ok"})
+            )
+            adapter = OpenClawAdapter(config)  # no skip_probe — probe runs
+        assert adapter is not None
+
+    def test_probe_raises_when_gateway_unreachable(self) -> None:
+        """Probe raises RuntimeError when gateway is unreachable."""
+        config = SpawnerConfig(backend_url="http://nowhere:19999", token="tok")
+        with respx.mock:
+            respx.get("http://nowhere:19999/health").mock(
+                side_effect=httpx.ConnectError("refused")
+            )
+            with pytest.raises(RuntimeError, match="unreachable"):
+                OpenClawAdapter(config)
+
+    def test_probe_raises_on_non_200(self) -> None:
+        """Probe raises RuntimeError when /health returns non-200."""
+        config = SpawnerConfig(backend_url="http://test-gateway:18789", token="tok")
+        with respx.mock:
+            respx.get("http://test-gateway:18789/health").mock(
+                return_value=httpx.Response(503, json={"status": "degraded"})
+            )
+            with pytest.raises(RuntimeError, match="health check failed"):
+                OpenClawAdapter(config)
+
+    def test_skip_probe_bypasses_health_check(self) -> None:
+        """skip_probe=True bypasses the health check entirely."""
+        config = SpawnerConfig(backend_url="http://nowhere:19999", token="tok")
+        # Should NOT raise even though gateway is unreachable
+        adapter = OpenClawAdapter(config, skip_probe=True)
+        assert adapter is not None
 
 
 # ---------------------------------------------------------------------------
