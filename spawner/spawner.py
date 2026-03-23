@@ -41,14 +41,19 @@ class Spawner:
         self,
         config: Optional[SpawnerConfig] = None,
         adapter: Optional[AbstractAdapter] = None,
+        skip_probe: bool = False,
     ) -> None:
         """Create a Spawner.
 
         Args:
             config: SpawnerConfig (loaded from env if not provided)
             adapter: Explicit adapter override (skips config.adapter selection)
+            skip_probe: If True, skip the gateway capability probe when building
+                an OpenClawAdapter.  Useful in test/CI environments without a
+                live gateway.
         """
         self._config = config or SpawnerConfig()
+        self._skip_probe = skip_probe
         self._adapter = adapter or self._build_adapter()
         self._status_manager = StatusManager()
         self._bridge = SessionBridge()
@@ -74,7 +79,7 @@ class Spawner:
         """Build adapter from config."""
         if self._config.adapter == "mock":
             return MockAdapter()
-        return OpenClawAdapter(config=self._config)
+        return OpenClawAdapter(config=self._config, skip_probe=self._skip_probe)
 
     def spawn_agent(self, request: SpawnerRequest) -> SpawnResult:
         """Launch a long-running agent session.
