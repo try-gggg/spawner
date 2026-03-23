@@ -44,4 +44,12 @@ class SpawnerConfig(BaseSettings):
         description="Default agent task timeout in minutes",
     )
 
+    # Auth token for the OpenClaw gateway
+    # Can also be set via OPENCLAW_GATEWAY_TOKEN env var (checked in adapter)
+    token: str = Field(
+        default="",
+        description="Bearer token for OpenClaw gateway authentication. "
+        "Also read from OPENCLAW_GATEWAY_TOKEN env var if not set here.",
+    )
+
     model_config = {"env_prefix": "SPAWNER_", "case_sensitive": False}

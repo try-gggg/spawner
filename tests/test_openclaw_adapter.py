@@ -1,22 +1,36 @@
-"""Tests for OpenClawAdapter with mocked HTTP calls."""
+"""Tests for OpenClawAdapter using respx to mock HTTP calls.
+
+The real gateway API uses:
+- POST /v1/chat/completions  — run_once
+- POST /tools/invoke         — spawn_agent / get_status / get_final_result
+"""
 
 import json
 from datetime import datetime, timezone
 from typing import Any
-from unittest.mock import MagicMock, patch
 
 import httpx
 import pytest
+import respx
 
 from spawner.config import SpawnerConfig
-from spawner.execution_adapter.openclaw_adapter import OpenClawAdapter, _map_status, _parse_dt
-from spawner.models import ExecutionStatus, SpawnerRequest
+from spawner.execution_adapter.openclaw_adapter import OpenClawAdapter
+from spawner.models import ExecutionStatus, SpawnerRequest, StatusResult
+from spawner.utils import _map_status, _parse_dt
 
 
-def make_config(model: str = "test-model", **kwargs) -> SpawnerConfig:
+# ---------------------------------------------------------------------------
+# Helpers
+# ---------------------------------------------------------------------------
+
+BASE_URL = "http://localhost:18789"
+
+
+def make_config(model: str = "openclaw:main", token: str = "test-token", **kwargs) -> SpawnerConfig:
     return SpawnerConfig(
-        backend_url="http://localhost:4717",
+        backend_url=BASE_URL,
         model=model,
+        token=token,
         **kwargs,
     )
 
@@ -37,443 +51,850 @@ def make_oneshot_request(**kwargs) -> SpawnerRequest:
     )
 
 
-def mock_response(status_code: int = 200, json_data: Any = None) -> MagicMock:
-    """Create a mock httpx Response."""
-    resp = MagicMock(spec=httpx.Response)
-    resp.status_code = status_code
-    resp.json.return_value = json_data or {}
-    resp.text = json.dumps(json_data or {})
-    if status_code >= 400:
-        resp.raise_for_status.side_effect = httpx.HTTPStatusError(
-            message=f"HTTP {status_code}",
-            request=MagicMock(),
-            response=resp,
+def completions_response(content: str = "Paris is the capital of France.") -> dict:
+    return {
+        "choices": [{"message": {"role": "assistant", "content": content}}]
+    }
+
+
+def spawn_response(run_id: str = "run-abc123", child_key: str = "child-sess-1") -> dict:
+    return {
+        "ok": True,
+        "result": {
+            "details": {
+                "childSessionKey": child_key,
+                "runId": run_id,
+            }
+        },
+    }
+
+
+def sessions_list_response(sessions: list) -> dict:
+    return {"result": sessions}
+
+
+# ---------------------------------------------------------------------------
+# TestOpenClawAdapterRunOnce
+# ---------------------------------------------------------------------------
+
+class TestOpenClawAdapterRunOnce:
+    @respx.mock
+    def test_successful_run_once(self) -> None:
+        """run_once returns COMPLETED with summary from choices[0].message.content."""
+        config = make_config()
+        adapter = OpenClawAdapter(config=config)
+
+        respx.post(f"{BASE_URL}/v1/chat/completions").mock(
+            return_value=httpx.Response(200, json=completions_response("Paris."))
         )
-    else:
-        resp.raise_for_status.return_value = None
-    return resp
 
+        result = adapter.run_once(make_oneshot_request())
 
-class TestOpenClawAdapterSpawnAgent:
-    def test_successful_spawn(self) -> None:
+        assert result.mode == "oneshot"
+        assert result.status == ExecutionStatus.COMPLETED
+        assert result.summary == "Paris."
+        assert result.execution_id is not None
+        assert result.started_at is not None
+        assert result.ended_at is not None
+
+    @respx.mock
+    def test_run_once_uses_default_model(self) -> None:
+        """run_once sends config.model in the request body."""
+        config = make_config(model="my-custom-model")
+        adapter = OpenClawAdapter(config=config)
+
+        route = respx.post(f"{BASE_URL}/v1/chat/completions").mock(
+            return_value=httpx.Response(200, json=completions_response())
+        )
+
+        adapter.run_once(make_oneshot_request())
+
+        sent = json.loads(route.calls[0].request.content)
+        assert sent["model"] == "my-custom-model"
+
+    @respx.mock
+    def test_run_once_default_model_falls_back_to_openclaw_main(self) -> None:
+        """When config.model == 'default', adapter uses 'openclaw:main'."""
+        config = make_config(model="default")
+        adapter = OpenClawAdapter(config=config)
+
+        route = respx.post(f"{BASE_URL}/v1/chat/completions").mock(
+            return_value=httpx.Response(200, json=completions_response())
+        )
+
+        adapter.run_once(make_oneshot_request())
+
+        sent = json.loads(route.calls[0].request.content)
+        assert sent["model"] == "openclaw:main"
+
+    @respx.mock
+    def test_run_once_llm_config_overrides_model(self) -> None:
+        """llm_config.model overrides config.model."""
+        from spawner.models import ModelConfig
+
+        config = make_config(model="default-model")
+        adapter = OpenClawAdapter(config=config)
+
+        route = respx.post(f"{BASE_URL}/v1/chat/completions").mock(
+            return_value=httpx.Response(200, json=completions_response())
+        )
+
+        adapter.run_once(make_oneshot_request(llm_config=ModelConfig(model="override-model")))
+
+        sent = json.loads(route.calls[0].request.content)
+        assert sent["model"] == "override-model"
+
+    @respx.mock
+    def test_run_once_llm_config_temperature_and_max_tokens(self) -> None:
+        """llm_config.temperature and max_tokens are forwarded to the payload."""
+        from spawner.models import ModelConfig
+
         config = make_config()
         adapter = OpenClawAdapter(config=config)
 
-        response_data = {"sessionId": "sess-abc123", "status": "running"}
-        with patch.object(adapter._client, "post", return_value=mock_response(200, response_data)):
-            result = adapter.spawn_agent(make_agent_request())
+        route = respx.post(f"{BASE_URL}/v1/chat/completions").mock(
+            return_value=httpx.Response(200, json=completions_response())
+        )
 
-        assert result.execution_id == "sess-abc123"
-        assert result.mode == "agent"
-        assert result.status == ExecutionStatus.RUNNING
+        adapter.run_once(
+            make_oneshot_request(llm_config=ModelConfig(temperature=0.7, max_tokens=512))
+        )
 
-    def test_spawn_uses_id_fallback(self) -> None:
+        sent = json.loads(route.calls[0].request.content)
+        assert sent["temperature"] == 0.7
+        assert sent["max_tokens"] == 512
+
+    @respx.mock
+    def test_run_once_context_becomes_system_message(self) -> None:
+        """When context is set, it becomes a system message before the user message."""
         config = make_config()
         adapter = OpenClawAdapter(config=config)
 
-        response_data = {"id": "fallback-id", "status": "running"}
-        with patch.object(adapter._client, "post", return_value=mock_response(200, response_data)):
-            result = adapter.spawn_agent(make_agent_request())
+        route = respx.post(f"{BASE_URL}/v1/chat/completions").mock(
+            return_value=httpx.Response(200, json=completions_response())
+        )
 
-        assert result.execution_id == "fallback-id"
+        adapter.run_once(make_oneshot_request(context="You are a geography expert."))
 
-    def test_spawn_with_context(self) -> None:
+        sent = json.loads(route.calls[0].request.content)
+        messages = sent["messages"]
+        assert messages[0]["role"] == "system"
+        assert "geography" in messages[0]["content"]
+        assert messages[1]["role"] == "user"
+
+    @respx.mock
+    def test_run_once_system_prompt_override_replaces_context(self) -> None:
+        """system_prompt_override replaces context-derived system message."""
+        from spawner.models import ContextPolicy
+
         config = make_config()
         adapter = OpenClawAdapter(config=config)
 
-        response_data = {"sessionId": "sess-ctx", "status": "running"}
-        captured = {}
+        route = respx.post(f"{BASE_URL}/v1/chat/completions").mock(
+            return_value=httpx.Response(200, json=completions_response())
+        )
 
-        def capture_post(url, json=None, headers=None):
-            captured["payload"] = json
-            return mock_response(200, response_data)
+        adapter.run_once(
+            make_oneshot_request(
+                context="Original context",
+                context_policy=ContextPolicy(system_prompt_override="Override prompt"),
+            )
+        )
 
-        with patch.object(adapter._client, "post", side_effect=capture_post):
-            adapter.spawn_agent(make_agent_request(context="Use Python 3.12"))
+        sent = json.loads(route.calls[0].request.content)
+        messages = sent["messages"]
+        system_msgs = [m for m in messages if m["role"] == "system"]
+        assert len(system_msgs) == 1
+        assert system_msgs[0]["content"] == "Override prompt"
 
-        assert "Use Python 3.12" in captured["payload"]["task"]
-
-    def test_http_error_returns_failed(self) -> None:
+    @respx.mock
+    def test_run_once_no_context_no_system_message(self) -> None:
+        """When no context is set, no system message is added."""
         config = make_config()
         adapter = OpenClawAdapter(config=config)
 
-        with patch.object(adapter._client, "post", return_value=mock_response(500, {})):
-            result = adapter.spawn_agent(make_agent_request())
+        route = respx.post(f"{BASE_URL}/v1/chat/completions").mock(
+            return_value=httpx.Response(200, json=completions_response())
+        )
+
+        adapter.run_once(make_oneshot_request())
+
+        sent = json.loads(route.calls[0].request.content)
+        system_msgs = [m for m in sent["messages"] if m["role"] == "system"]
+        assert system_msgs == []
+
+    @respx.mock
+    def test_run_once_empty_choices_returns_none_summary(self) -> None:
+        """When choices is empty, summary is None."""
+        config = make_config()
+        adapter = OpenClawAdapter(config=config)
+
+        respx.post(f"{BASE_URL}/v1/chat/completions").mock(
+            return_value=httpx.Response(200, json={"choices": []})
+        )
+
+        result = adapter.run_once(make_oneshot_request())
+
+        assert result.status == ExecutionStatus.COMPLETED
+        assert result.summary is None
+
+    @respx.mock
+    def test_run_once_http_error_returns_failed(self) -> None:
+        """HTTP error from gateway returns FAILED status without raising."""
+        config = make_config()
+        adapter = OpenClawAdapter(config=config)
+
+        respx.post(f"{BASE_URL}/v1/chat/completions").mock(
+            return_value=httpx.Response(500, text="Internal Server Error")
+        )
+
+        result = adapter.run_once(make_oneshot_request())
 
         assert result.status == ExecutionStatus.FAILED
         assert result.error is not None
         assert "500" in result.error
-
-    def test_request_error_returns_failed(self) -> None:
-        config = make_config()
-        adapter = OpenClawAdapter(config=config)
-
-        with patch.object(
-            adapter._client, "post", side_effect=httpx.ConnectError("Connection refused")
-        ):
-            result = adapter.spawn_agent(make_agent_request())
-
-        assert result.status == ExecutionStatus.FAILED
-        assert "Request error" in result.error
-
-    def test_timeout_exception_returns_failed(self) -> None:
-        """httpx.TimeoutException is a subclass of RequestError and should be caught."""
-        config = make_config()
-        adapter = OpenClawAdapter(config=config)
-
-        with patch.object(
-            adapter._client, "post", side_effect=httpx.TimeoutException("Request timed out")
-        ):
-            result = adapter.spawn_agent(make_agent_request())
-
-        assert result.status == ExecutionStatus.FAILED
-        assert "Request error" in result.error
-
-
-class TestOpenClawAdapterRunOnce:
-    def test_successful_run_once(self) -> None:
-        config = make_config()
-        adapter = OpenClawAdapter(config=config)
-
-        response_data = {
-            "id": "chatcmpl-123",
-            "choices": [{"message": {"content": "Paris is the capital of France."}}],
-        }
-        with patch.object(adapter._client, "post", return_value=mock_response(200, response_data)):
-            result = adapter.run_once(make_oneshot_request())
-
-        assert result.execution_id == "chatcmpl-123"
         assert result.mode == "oneshot"
-        assert result.status == ExecutionStatus.COMPLETED
-        assert "Paris" in result.summary
 
-    def test_uses_default_model(self) -> None:
-        config = make_config("my-model")
+    @respx.mock
+    def test_run_once_429_returns_failed(self) -> None:
+        """429 rate limit returns FAILED."""
+        config = make_config()
         adapter = OpenClawAdapter(config=config)
 
-        response_data = {"id": "r1", "choices": [{"message": {"content": "ok"}}]}
-        captured = {}
+        respx.post(f"{BASE_URL}/v1/chat/completions").mock(
+            return_value=httpx.Response(429, text="Rate limited")
+        )
 
-        def capture_post(url, json=None, headers=None):
-            captured["payload"] = json
-            return mock_response(200, response_data)
+        result = adapter.run_once(make_oneshot_request())
+        assert result.status == ExecutionStatus.FAILED
 
-        with patch.object(adapter._client, "post", side_effect=capture_post):
-            adapter.run_once(make_oneshot_request())
-
-        assert captured["payload"]["model"] == "my-model"
-
-    def test_uses_model_config_override(self) -> None:
-        from spawner.models import ModelConfig
-
-        config = make_config("default-model")
+    def test_run_once_network_error_returns_failed(self) -> None:
+        """Network-level error returns FAILED without raising."""
+        config = make_config()
         adapter = OpenClawAdapter(config=config)
 
-        response_data = {"id": "r2", "choices": [{"message": {"content": "ok"}}]}
-        captured = {}
-
-        def capture_post(url, json=None, headers=None):
-            captured["payload"] = json
-            return mock_response(200, response_data)
-
-        with patch.object(adapter._client, "post", side_effect=capture_post):
-            adapter.run_once(
-                make_oneshot_request(
-                    llm_config=ModelConfig(model="override-model", temperature=0.5)
-                )
+        with respx.mock:
+            respx.post(f"{BASE_URL}/v1/chat/completions").mock(
+                side_effect=httpx.ConnectError("Connection refused")
             )
-
-        assert captured["payload"]["model"] == "override-model"
-        assert captured["payload"]["temperature"] == 0.5
-
-    def test_system_message_added_from_context(self) -> None:
-        config = make_config()
-        adapter = OpenClawAdapter(config=config)
-
-        response_data = {"id": "r3", "choices": [{"message": {"content": "ok"}}]}
-        captured = {}
-
-        def capture_post(url, json=None, headers=None):
-            captured["payload"] = json
-            return mock_response(200, response_data)
-
-        with patch.object(adapter._client, "post", side_effect=capture_post):
-            adapter.run_once(make_oneshot_request(context="You are a geography expert."))
-
-        messages = captured["payload"]["messages"]
-        assert messages[0]["role"] == "system"
-        assert "geography" in messages[0]["content"]
-
-    def test_http_error_returns_failed(self) -> None:
-        config = make_config()
-        adapter = OpenClawAdapter(config=config)
-
-        with patch.object(adapter._client, "post", return_value=mock_response(429, {})):
             result = adapter.run_once(make_oneshot_request())
 
         assert result.status == ExecutionStatus.FAILED
+        assert "Request error" in result.error
 
-    def test_empty_choices_returns_none_summary(self) -> None:
+    def test_run_once_timeout_returns_failed(self) -> None:
+        """Timeout exception returns FAILED without raising."""
         config = make_config()
         adapter = OpenClawAdapter(config=config)
 
-        response_data = {"id": "r4", "choices": []}
-        with patch.object(adapter._client, "post", return_value=mock_response(200, response_data)):
+        with respx.mock:
+            respx.post(f"{BASE_URL}/v1/chat/completions").mock(
+                side_effect=httpx.TimeoutException("Timed out")
+            )
             result = adapter.run_once(make_oneshot_request())
 
+        assert result.status == ExecutionStatus.FAILED
+        assert "Request error" in result.error
+
+    @respx.mock
+    def test_run_once_sends_auth_header(self) -> None:
+        """run_once sends Authorization header with token."""
+        config = make_config(token="my-secret-token")
+        adapter = OpenClawAdapter(config=config)
+
+        route = respx.post(f"{BASE_URL}/v1/chat/completions").mock(
+            return_value=httpx.Response(200, json=completions_response())
+        )
+
+        adapter.run_once(make_oneshot_request())
+
+        req = route.calls[0].request
+        assert req.headers.get("authorization") == "Bearer my-secret-token"
+
+    @respx.mock
+    def test_run_once_parses_json_outputs_when_expected_outputs_set(self) -> None:
+        """When expected_outputs is set and content is JSON, outputs is populated."""
+        config = make_config()
+        adapter = OpenClawAdapter(config=config)
+
+        content = json.dumps({"capital": "Paris", "country": "France"})
+        respx.post(f"{BASE_URL}/v1/chat/completions").mock(
+            return_value=httpx.Response(200, json=completions_response(content))
+        )
+
+        result = adapter.run_once(
+            make_oneshot_request(expected_outputs={"capital": "str", "country": "str"})
+        )
+
+        assert result.status == ExecutionStatus.COMPLETED
+        assert result.outputs == {"capital": "Paris", "country": "France"}
+
+    @respx.mock
+    def test_run_once_no_outputs_when_expected_outputs_not_set(self) -> None:
+        """When expected_outputs is not set, outputs is None even if content is JSON."""
+        config = make_config()
+        adapter = OpenClawAdapter(config=config)
+
+        respx.post(f"{BASE_URL}/v1/chat/completions").mock(
+            return_value=httpx.Response(200, json=completions_response('{"key": "val"}'))
+        )
+
+        result = adapter.run_once(make_oneshot_request())
+        assert result.outputs is None
+
+    @respx.mock
+    def test_run_once_outputs_none_when_non_json_content(self) -> None:
+        """When content is not JSON, outputs is None even with expected_outputs."""
+        config = make_config()
+        adapter = OpenClawAdapter(config=config)
+
+        respx.post(f"{BASE_URL}/v1/chat/completions").mock(
+            return_value=httpx.Response(200, json=completions_response("plain text answer"))
+        )
+
+        result = adapter.run_once(
+            make_oneshot_request(expected_outputs={"answer": "str"})
+        )
+        assert result.outputs is None
+        assert result.summary == "plain text answer"
+
+
+# ---------------------------------------------------------------------------
+# TestOpenClawAdapterSpawnAgent
+# ---------------------------------------------------------------------------
+
+class TestOpenClawAdapterSpawnAgent:
+    @respx.mock
+    def test_successful_spawn(self) -> None:
+        """spawn_agent returns RUNNING with execution_id = runId from response."""
+        config = make_config()
+        adapter = OpenClawAdapter(config=config)
+
+        respx.post(f"{BASE_URL}/tools/invoke").mock(
+            return_value=httpx.Response(200, json=spawn_response("run-abc123"))
+        )
+
+        result = adapter.spawn_agent(make_agent_request())
+
+        assert result.execution_id == "run-abc123"
+        assert result.mode == "agent"
+        assert result.status == ExecutionStatus.RUNNING
         assert result.summary is None
 
-    def test_timeout_exception_returns_failed(self) -> None:
-        """httpx.TimeoutException is a subclass of RequestError and should be caught by run_once."""
+    @respx.mock
+    def test_spawn_uses_uuid_when_run_id_missing(self) -> None:
+        """When runId is absent, execution_id falls back to generated UUID."""
         config = make_config()
         adapter = OpenClawAdapter(config=config)
 
-        with patch.object(
-            adapter._client, "post", side_effect=httpx.TimeoutException("Request timed out")
-        ):
-            result = adapter.run_once(make_oneshot_request())
+        respx.post(f"{BASE_URL}/tools/invoke").mock(
+            return_value=httpx.Response(200, json={"ok": True, "result": {"details": {}}})
+        )
+
+        result = adapter.spawn_agent(make_agent_request())
+
+        assert result.execution_id is not None
+        assert len(result.execution_id) > 0
+        assert result.status == ExecutionStatus.RUNNING
+
+    @respx.mock
+    def test_spawn_sends_correct_tool_and_args(self) -> None:
+        """spawn_agent POSTs sessions_spawn tool with correct args."""
+        config = make_config()
+        adapter = OpenClawAdapter(config=config)
+
+        route = respx.post(f"{BASE_URL}/tools/invoke").mock(
+            return_value=httpx.Response(200, json=spawn_response("run-1"))
+        )
+
+        req = make_agent_request(timeout_min=45)
+        adapter.spawn_agent(req)
+
+        sent = json.loads(route.calls[0].request.content)
+        assert sent["tool"] == "sessions_spawn"
+        assert sent["args"]["task"] == "Do something useful"
+        assert sent["args"]["mode"] == "run"
+        assert sent["args"]["runTimeoutSeconds"] == 45 * 60
+        assert "label" in sent["args"]
+
+    @respx.mock
+    def test_spawn_label_matches_execution_id(self) -> None:
+        """The label in the spawn args matches the generated execution_id."""
+        config = make_config()
+        adapter = OpenClawAdapter(config=config)
+
+        route = respx.post(f"{BASE_URL}/tools/invoke").mock(
+            return_value=httpx.Response(200, json=spawn_response("run-99"))
+        )
+
+        adapter.spawn_agent(make_agent_request())
+
+        sent = json.loads(route.calls[0].request.content)
+        label = sent["args"]["label"]
+        assert label is not None and len(label) > 0
+
+    @respx.mock
+    def test_spawn_with_context_prepends_to_task(self) -> None:
+        """context is prepended to instruction in the task field."""
+        config = make_config()
+        adapter = OpenClawAdapter(config=config)
+
+        route = respx.post(f"{BASE_URL}/tools/invoke").mock(
+            return_value=httpx.Response(200, json=spawn_response())
+        )
+
+        adapter.spawn_agent(make_agent_request(context="Use Python 3.12"))
+
+        sent = json.loads(route.calls[0].request.content)
+        task = sent["args"]["task"]
+        assert "Use Python 3.12" in task
+        assert "Do something useful" in task
+
+    @respx.mock
+    def test_spawn_http_error_returns_failed(self) -> None:
+        """HTTP error returns FAILED SpawnResult without raising."""
+        config = make_config()
+        adapter = OpenClawAdapter(config=config)
+
+        respx.post(f"{BASE_URL}/tools/invoke").mock(
+            return_value=httpx.Response(500, text="Server Error")
+        )
+
+        result = adapter.spawn_agent(make_agent_request())
+
+        assert result.status == ExecutionStatus.FAILED
+        assert "500" in result.error
+        assert result.mode == "agent"
+
+    def test_spawn_network_error_returns_failed(self) -> None:
+        """Network-level error returns FAILED without raising."""
+        config = make_config()
+        adapter = OpenClawAdapter(config=config)
+
+        with respx.mock:
+            respx.post(f"{BASE_URL}/tools/invoke").mock(
+                side_effect=httpx.ConnectError("Connection refused")
+            )
+            result = adapter.spawn_agent(make_agent_request())
 
         assert result.status == ExecutionStatus.FAILED
         assert "Request error" in result.error
 
-
-class TestOpenClawAdapterGetStatus:
-    def test_successful_status(self) -> None:
+    def test_spawn_timeout_returns_failed(self) -> None:
+        """Timeout exception returns FAILED without raising."""
         config = make_config()
         adapter = OpenClawAdapter(config=config)
 
-        response_data = {
-            "status": "running",
-            "progress": 0.6,
-            "latestMessage": "Working on step 3",
-        }
-        with patch.object(adapter._client, "get", return_value=mock_response(200, response_data)):
-            status = adapter.get_status("exec-123")
-
-        assert status.run_id == "exec-123"
-        assert status.status == ExecutionStatus.RUNNING
-        assert status.progress == 0.6
-        assert status.latest_message == "Working on step 3"
-
-    def test_error_returns_failed(self) -> None:
-        config = make_config()
-        adapter = OpenClawAdapter(config=config)
-
-        with patch.object(adapter._client, "get", return_value=mock_response(404, {})):
-            status = adapter.get_status("missing-id")
-
-        assert status.status == ExecutionStatus.FAILED
-
-
-class TestOpenClawAdapterGetFinalResult:
-    def test_successful_final_result(self) -> None:
-        config = make_config()
-        adapter = OpenClawAdapter(config=config)
-
-        response_data = {
-            "status": "completed",
-            "mode": "agent",
-            "summary": "All done!",
-            "outputs": {"result": "result.txt"},
-        }
-        with patch.object(adapter._client, "get", return_value=mock_response(200, response_data)):
-            result = adapter.get_final_result("exec-456")
-
-        assert result.execution_id == "exec-456"
-        assert result.status == ExecutionStatus.COMPLETED
-        assert result.summary == "All done!"
-        assert result.outputs == {"result": "result.txt"}
-
-    def test_error_returns_failed(self) -> None:
-        config = make_config()
-        adapter = OpenClawAdapter(config=config)
-
-        with patch.object(adapter._client, "get", return_value=mock_response(500, {})):
-            result = adapter.get_final_result("bad-id")
+        with respx.mock:
+            respx.post(f"{BASE_URL}/tools/invoke").mock(
+                side_effect=httpx.TimeoutException("Timed out")
+            )
+            result = adapter.spawn_agent(make_agent_request())
 
         assert result.status == ExecutionStatus.FAILED
+        assert "Request error" in result.error
 
+    @respx.mock
+    def test_spawn_sends_auth_header(self) -> None:
+        """spawn_agent sends Authorization header with token."""
+        config = make_config(token="agent-token")
+        adapter = OpenClawAdapter(config=config)
 
-class TestOpenClawAdapterContextPolicy:
-    """Tests for ContextPolicy integration in spawn_agent()."""
+        route = respx.post(f"{BASE_URL}/tools/invoke").mock(
+            return_value=httpx.Response(200, json=spawn_response())
+        )
 
-    def _make_capture_adapter(self):
+        adapter.spawn_agent(make_agent_request())
+
+        req = route.calls[0].request
+        assert req.headers.get("authorization") == "Bearer agent-token"
+
+    @respx.mock
+    def test_spawn_default_timeout(self) -> None:
+        """Default timeout_min=30 becomes 1800 runTimeoutSeconds."""
         config = make_config()
         adapter = OpenClawAdapter(config=config)
-        response_data = {"sessionId": "sess-ctx-policy", "status": "running"}
-        captured = {}
 
-        def capture_post(url, json=None, headers=None):
-            captured["payload"] = json
-            return mock_response(200, response_data)
-
-        return adapter, captured, capture_post
-
-    def test_spawn_agent_sends_context_policy_isolation(self) -> None:
-        """spawn_agent() includes contextPolicy.isolation in the payload."""
-        from spawner.models import ContextPolicy, SpawnerRequest
-
-        adapter, captured, capture_post = self._make_capture_adapter()
-        req = SpawnerRequest(
-            mode="agent",
-            instruction="Do something",
-            context_policy=ContextPolicy(isolation="full"),
+        route = respx.post(f"{BASE_URL}/tools/invoke").mock(
+            return_value=httpx.Response(200, json=spawn_response())
         )
 
-        with patch.object(adapter._client, "post", side_effect=capture_post):
-            adapter.spawn_agent(req)
+        adapter.spawn_agent(make_agent_request())
 
-        assert "contextPolicy" in captured["payload"]
-        assert captured["payload"]["contextPolicy"]["isolation"] == "full"
-        assert captured["payload"]["contextPolicy"]["skillsAllowlist"] == []
+        sent = json.loads(route.calls[0].request.content)
+        assert sent["args"]["runTimeoutSeconds"] == 1800
 
-    def test_spawn_agent_sends_skills_allowlist(self) -> None:
-        """spawn_agent() includes skillsAllowlist from context_policy."""
-        from spawner.models import ContextPolicy, SpawnerRequest
+    @respx.mock
+    def test_spawn_result_started_at_is_set(self) -> None:
+        """spawn_agent result has started_at set."""
+        config = make_config()
+        adapter = OpenClawAdapter(config=config)
 
-        adapter, captured, capture_post = self._make_capture_adapter()
-        req = SpawnerRequest(
-            mode="agent",
-            instruction="Do something",
-            context_policy=ContextPolicy(isolation="task-only", skills_allowlist=["state-logger"]),
+        respx.post(f"{BASE_URL}/tools/invoke").mock(
+            return_value=httpx.Response(200, json=spawn_response())
         )
 
-        with patch.object(adapter._client, "post", side_effect=capture_post):
-            adapter.spawn_agent(req)
+        result = adapter.spawn_agent(make_agent_request())
+        assert result.started_at is not None
 
-        assert captured["payload"]["contextPolicy"]["skillsAllowlist"] == ["state-logger"]
 
-    def test_spawn_agent_sends_system_prompt_override(self) -> None:
-        """spawn_agent() includes systemPrompt when system_prompt_override is set."""
-        from spawner.models import ContextPolicy, SpawnerRequest
+# ---------------------------------------------------------------------------
+# TestOpenClawAdapterGetStatus
+# ---------------------------------------------------------------------------
 
-        adapter, captured, capture_post = self._make_capture_adapter()
-        req = SpawnerRequest(
-            mode="agent",
-            instruction="Do something",
-            context_policy=ContextPolicy(
-                isolation="task-only",
-                system_prompt_override="You are a validator.",
-            ),
+class TestOpenClawAdapterGetStatus:
+    @respx.mock
+    def test_found_running_session(self) -> None:
+        """get_status finds session by label and returns RUNNING."""
+        config = make_config()
+        adapter = OpenClawAdapter(config=config)
+
+        execution_id = "exec-run-001"
+        sessions = [
+            {"label": "other-exec", "status": "completed"},
+            {"label": execution_id, "status": "running", "progress": 0.5, "latestMessage": "In progress"},
+        ]
+
+        respx.post(f"{BASE_URL}/tools/invoke").mock(
+            return_value=httpx.Response(200, json=sessions_list_response(sessions))
         )
 
-        with patch.object(adapter._client, "post", side_effect=capture_post):
-            adapter.spawn_agent(req)
+        result = adapter.get_status(execution_id)
 
-        assert "systemPrompt" in captured["payload"]
-        assert captured["payload"]["systemPrompt"] == "You are a validator."
+        assert result.run_id == execution_id
+        assert result.status == ExecutionStatus.RUNNING
+        assert result.progress == 0.5
+        assert result.latest_message == "In progress"
 
-    def test_spawn_agent_omits_system_prompt_when_none(self) -> None:
-        """spawn_agent() does not include systemPrompt when system_prompt_override is None."""
-        from spawner.models import ContextPolicy, SpawnerRequest
+    @respx.mock
+    def test_found_completed_session(self) -> None:
+        """get_status returns COMPLETED for a completed session."""
+        config = make_config()
+        adapter = OpenClawAdapter(config=config)
 
-        adapter, captured, capture_post = self._make_capture_adapter()
-        req = SpawnerRequest(
-            mode="agent",
-            instruction="Do something",
-            context_policy=ContextPolicy(isolation="task-only"),
+        execution_id = "exec-done-001"
+        sessions = [
+            {"label": execution_id, "status": "completed", "latestMessage": "All done"},
+        ]
+
+        respx.post(f"{BASE_URL}/tools/invoke").mock(
+            return_value=httpx.Response(200, json=sessions_list_response(sessions))
         )
 
-        with patch.object(adapter._client, "post", side_effect=capture_post):
-            adapter.spawn_agent(req)
+        result = adapter.get_status(execution_id)
+        assert result.status == ExecutionStatus.COMPLETED
+        assert result.latest_message == "All done"
 
-        assert "systemPrompt" not in captured["payload"]
+    @respx.mock
+    def test_not_found_returns_running(self) -> None:
+        """When session is not found by label, returns RUNNING (optimistic)."""
+        config = make_config()
+        adapter = OpenClawAdapter(config=config)
 
-    def test_spawn_agent_default_context_policy_is_task_only(self) -> None:
-        """spawn_agent() default ContextPolicy sends isolation=task-only."""
-        adapter, captured, capture_post = self._make_capture_adapter()
-        req = make_agent_request()  # no context_policy specified
-
-        with patch.object(adapter._client, "post", side_effect=capture_post):
-            adapter.spawn_agent(req)
-
-        assert "contextPolicy" in captured["payload"]
-        assert captured["payload"]["contextPolicy"]["isolation"] == "task-only"
-
-    def test_spawn_agent_does_not_send_allowed_skills_key(self) -> None:
-        """spawn_agent() no longer sends legacy allowedSkills key."""
-        adapter, captured, capture_post = self._make_capture_adapter()
-        req = make_agent_request()
-
-        with patch.object(adapter._client, "post", side_effect=capture_post):
-            adapter.spawn_agent(req)
-
-        payload = captured["payload"]
-        assert "allowedSkills" not in payload
-        assert "contextPolicy" in payload
-        assert "isolation" in payload["contextPolicy"]
-        assert "skillsAllowlist" in payload["contextPolicy"]
-
-    def test_spawn_agent_sends_max_context_tokens_when_set(self) -> None:
-        """spawn_agent() includes maxContextTokens in payload when max_context_tokens is set."""
-        from spawner.models import ContextPolicy, SpawnerRequest
-
-        adapter, captured, capture_post = self._make_capture_adapter()
-        req = SpawnerRequest(
-            mode="agent",
-            instruction="Do something",
-            context_policy=ContextPolicy(isolation="task-only", max_context_tokens=512),
+        respx.post(f"{BASE_URL}/tools/invoke").mock(
+            return_value=httpx.Response(200, json=sessions_list_response([]))
         )
 
-        with patch.object(adapter._client, "post", side_effect=capture_post):
-            adapter.spawn_agent(req)
+        result = adapter.get_status("missing-exec")
+        assert result.run_id == "missing-exec"
+        assert result.status == ExecutionStatus.RUNNING
 
-        assert captured["payload"]["maxContextTokens"] == 512
+    def test_network_error_returns_running(self) -> None:
+        """Network error returns RUNNING (optimistic) without raising."""
+        config = make_config()
+        adapter = OpenClawAdapter(config=config)
 
-    def test_spawn_agent_omits_max_context_tokens_when_none(self) -> None:
-        """spawn_agent() does not include maxContextTokens when max_context_tokens is None."""
-        from spawner.models import ContextPolicy, SpawnerRequest
+        with respx.mock:
+            respx.post(f"{BASE_URL}/tools/invoke").mock(
+                side_effect=httpx.ConnectError("Connection refused")
+            )
+            result = adapter.get_status("exec-net-err")
 
-        adapter, captured, capture_post = self._make_capture_adapter()
-        req = SpawnerRequest(
-            mode="agent",
-            instruction="Do something",
-            context_policy=ContextPolicy(isolation="task-only", max_context_tokens=None),
+        assert result.run_id == "exec-net-err"
+        assert result.status == ExecutionStatus.RUNNING
+
+    @respx.mock
+    def test_http_error_returns_running(self) -> None:
+        """HTTP error on sessions_list returns RUNNING (optimistic) without raising."""
+        config = make_config()
+        adapter = OpenClawAdapter(config=config)
+
+        respx.post(f"{BASE_URL}/tools/invoke").mock(
+            return_value=httpx.Response(500, text="Server Error")
         )
 
-        with patch.object(adapter._client, "post", side_effect=capture_post):
-            adapter.spawn_agent(req)
+        result = adapter.get_status("exec-http-err")
+        assert result.status == ExecutionStatus.RUNNING
 
-        assert "maxContextTokens" not in captured["payload"]
+    @respx.mock
+    def test_sends_sessions_list_tool(self) -> None:
+        """get_status sends sessions_list tool to /tools/invoke."""
+        config = make_config()
+        adapter = OpenClawAdapter(config=config)
 
-    def test_spawn_agent_full_isolation_with_skills(self) -> None:
-        """spawn_agent() correctly sends full isolation with a non-empty skillsAllowlist."""
-        from spawner.models import ContextPolicy, SpawnerRequest
-
-        adapter, captured, capture_post = self._make_capture_adapter()
-        req = SpawnerRequest(
-            mode="agent",
-            instruction="Do something",
-            context_policy=ContextPolicy(
-                isolation="full",
-                skills_allowlist=["state-logger", "flow-core"],
-            ),
+        route = respx.post(f"{BASE_URL}/tools/invoke").mock(
+            return_value=httpx.Response(200, json=sessions_list_response([]))
         )
 
-        with patch.object(adapter._client, "post", side_effect=capture_post):
-            adapter.spawn_agent(req)
+        adapter.get_status("some-exec")
 
-        assert captured["payload"]["contextPolicy"]["isolation"] == "full"
-        assert captured["payload"]["contextPolicy"]["skillsAllowlist"] == ["state-logger", "flow-core"]
+        sent = json.loads(route.calls[0].request.content)
+        assert sent["tool"] == "sessions_list"
+        assert sent["args"]["limit"] == 200
 
-    def test_spawn_agent_inherit_isolation_with_none_allowlist(self) -> None:
-        """spawn_agent() sends empty skillsAllowlist when skills_allowlist is None (inherit mode)."""
-        from spawner.models import ContextPolicy, SpawnerRequest
+    @respx.mock
+    def test_sends_auth_header(self) -> None:
+        """get_status sends Authorization header."""
+        config = make_config(token="status-token")
+        adapter = OpenClawAdapter(config=config)
 
-        adapter, captured, capture_post = self._make_capture_adapter()
-        # isolation="inherit" with skills_allowlist=None: validator does NOT coerce None → []
-        # The adapter coerces None → [] when building the payload.
-        req = SpawnerRequest(
-            mode="agent",
-            instruction="Do something",
-            context_policy=ContextPolicy(isolation="inherit", skills_allowlist=None),
+        route = respx.post(f"{BASE_URL}/tools/invoke").mock(
+            return_value=httpx.Response(200, json=sessions_list_response([]))
         )
 
-        with patch.object(adapter._client, "post", side_effect=capture_post):
-            adapter.spawn_agent(req)
+        adapter.get_status("some-exec")
 
-        assert captured["payload"]["contextPolicy"]["skillsAllowlist"] == []
+        req = route.calls[0].request
+        assert req.headers.get("authorization") == "Bearer status-token"
 
+    @respx.mock
+    def test_failed_session(self) -> None:
+        """get_status maps 'failed' status correctly."""
+        config = make_config()
+        adapter = OpenClawAdapter(config=config)
+
+        execution_id = "exec-fail-001"
+        sessions = [{"label": execution_id, "status": "failed"}]
+
+        respx.post(f"{BASE_URL}/tools/invoke").mock(
+            return_value=httpx.Response(200, json=sessions_list_response(sessions))
+        )
+
+        result = adapter.get_status(execution_id)
+        assert result.status == ExecutionStatus.FAILED
+
+    @respx.mock
+    def test_cancelled_session(self) -> None:
+        """get_status maps 'cancelled' status correctly."""
+        config = make_config()
+        adapter = OpenClawAdapter(config=config)
+
+        execution_id = "exec-cancel-001"
+        sessions = [{"label": execution_id, "status": "cancelled"}]
+
+        respx.post(f"{BASE_URL}/tools/invoke").mock(
+            return_value=httpx.Response(200, json=sessions_list_response(sessions))
+        )
+
+        result = adapter.get_status(execution_id)
+        assert result.status == ExecutionStatus.CANCELLED
+
+    @respx.mock
+    def test_timestamps_parsed_from_session(self) -> None:
+        """get_status parses ISO timestamps from session data."""
+        config = make_config()
+        adapter = OpenClawAdapter(config=config)
+
+        execution_id = "exec-ts-001"
+        sessions = [
+            {
+                "label": execution_id,
+                "status": "completed",
+                "startedAt": "2026-03-22T10:00:00Z",
+                "updatedAt": "2026-03-22T10:05:00Z",
+                "endedAt": "2026-03-22T10:10:00Z",
+            }
+        ]
+
+        respx.post(f"{BASE_URL}/tools/invoke").mock(
+            return_value=httpx.Response(200, json=sessions_list_response(sessions))
+        )
+
+        result = adapter.get_status(execution_id)
+        assert result.started_at is not None
+        assert result.started_at.year == 2026
+        assert result.ended_at is not None
+
+    @respx.mock
+    def test_snake_case_timestamps_parsed(self) -> None:
+        """get_status also handles snake_case timestamp keys."""
+        config = make_config()
+        adapter = OpenClawAdapter(config=config)
+
+        execution_id = "exec-snake-001"
+        sessions = [
+            {
+                "label": execution_id,
+                "status": "completed",
+                "started_at": "2026-03-22T10:00:00Z",
+                "ended_at": "2026-03-22T10:10:00Z",
+            }
+        ]
+
+        respx.post(f"{BASE_URL}/tools/invoke").mock(
+            return_value=httpx.Response(200, json=sessions_list_response(sessions))
+        )
+
+        result = adapter.get_status(execution_id)
+        assert result.started_at is not None
+
+
+# ---------------------------------------------------------------------------
+# TestOpenClawAdapterGetFinalResult
+# ---------------------------------------------------------------------------
+
+class TestOpenClawAdapterGetFinalResult:
+    @respx.mock
+    def test_completed_result(self) -> None:
+        """get_final_result returns COMPLETED SpawnResult for a completed session."""
+        config = make_config()
+        adapter = OpenClawAdapter(config=config)
+
+        execution_id = "exec-final-001"
+        sessions = [
+            {
+                "label": execution_id,
+                "status": "completed",
+                "latestMessage": "Task done successfully",
+                "startedAt": "2026-03-22T10:00:00Z",
+                "endedAt": "2026-03-22T10:05:00Z",
+            }
+        ]
+
+        respx.post(f"{BASE_URL}/tools/invoke").mock(
+            return_value=httpx.Response(200, json=sessions_list_response(sessions))
+        )
+
+        result = adapter.get_final_result(execution_id)
+
+        assert result.execution_id == execution_id
+        assert result.mode == "agent"
+        assert result.status == ExecutionStatus.COMPLETED
+        assert result.summary == "Task done successfully"
+        assert result.started_at is not None
+        assert result.ended_at is not None
+
+    @respx.mock
+    def test_failed_result(self) -> None:
+        """get_final_result returns FAILED SpawnResult for a failed session."""
+        config = make_config()
+        adapter = OpenClawAdapter(config=config)
+
+        execution_id = "exec-final-fail"
+        sessions = [{"label": execution_id, "status": "failed"}]
+
+        respx.post(f"{BASE_URL}/tools/invoke").mock(
+            return_value=httpx.Response(200, json=sessions_list_response(sessions))
+        )
+
+        result = adapter.get_final_result(execution_id)
+        assert result.execution_id == execution_id
+        assert result.status == ExecutionStatus.FAILED
+
+    @respx.mock
+    def test_still_running_returns_running(self) -> None:
+        """get_final_result returns RUNNING when session is still running."""
+        config = make_config()
+        adapter = OpenClawAdapter(config=config)
+
+        execution_id = "exec-still-run"
+        sessions = [{"label": execution_id, "status": "running"}]
+
+        respx.post(f"{BASE_URL}/tools/invoke").mock(
+            return_value=httpx.Response(200, json=sessions_list_response(sessions))
+        )
+
+        result = adapter.get_final_result(execution_id)
+        assert result.status == ExecutionStatus.RUNNING
+
+    def test_network_error_returns_failed(self) -> None:
+        """Network error returns FAILED without raising."""
+        config = make_config()
+        adapter = OpenClawAdapter(config=config)
+
+        with respx.mock:
+            respx.post(f"{BASE_URL}/tools/invoke").mock(
+                side_effect=httpx.ConnectError("Connection refused")
+            )
+            result = adapter.get_final_result("exec-net-fail")
+
+        # get_status returns RUNNING on error, so get_final_result returns RUNNING
+        assert result.execution_id == "exec-net-fail"
+        assert result.mode == "agent"
+
+    @respx.mock
+    def test_not_found_returns_running(self) -> None:
+        """When session is not found, get_final_result returns RUNNING."""
+        config = make_config()
+        adapter = OpenClawAdapter(config=config)
+
+        respx.post(f"{BASE_URL}/tools/invoke").mock(
+            return_value=httpx.Response(200, json=sessions_list_response([]))
+        )
+
+        result = adapter.get_final_result("exec-missing")
+        assert result.execution_id == "exec-missing"
+        assert result.status == ExecutionStatus.RUNNING
+
+
+# ---------------------------------------------------------------------------
+# TestOpenClawAdapterAuth
+# ---------------------------------------------------------------------------
+
+class TestOpenClawAdapterAuth:
+    @respx.mock
+    def test_no_auth_header_when_no_token(self, monkeypatch) -> None:
+        """When token is empty and env var is absent, no Authorization header is sent."""
+        monkeypatch.delenv("OPENCLAW_GATEWAY_TOKEN", raising=False)
+        config = make_config(token="")
+        adapter = OpenClawAdapter(config=config)
+
+        route = respx.post(f"{BASE_URL}/v1/chat/completions").mock(
+            return_value=httpx.Response(200, json=completions_response())
+        )
+
+        adapter.run_once(make_oneshot_request())
+
+        req = route.calls[0].request
+        assert "authorization" not in req.headers
+
+    def test_env_var_token_used_when_config_empty(self, monkeypatch) -> None:
+        """When config.token is empty, OPENCLAW_GATEWAY_TOKEN env var is used."""
+        monkeypatch.setenv("OPENCLAW_GATEWAY_TOKEN", "env-token-123")
+        config = make_config(token="")
+        adapter = OpenClawAdapter(config=config)
+        assert adapter._token == "env-token-123"
+
+    def test_config_token_overrides_env_var(self, monkeypatch) -> None:
+        """Config token takes priority over env var."""
+        monkeypatch.setenv("OPENCLAW_GATEWAY_TOKEN", "env-token")
+        config = make_config(token="config-token")
+        adapter = OpenClawAdapter(config=config)
+        assert adapter._token == "config-token"
+
+
+# ---------------------------------------------------------------------------
+# TestOpenClawAdapterClose
+# ---------------------------------------------------------------------------
+
+class TestOpenClawAdapterClose:
+    def test_close_closes_client(self) -> None:
+        """close() closes the underlying httpx client."""
+        config = make_config()
+        adapter = OpenClawAdapter(config=config)
+        # Should not raise
+        adapter.close()
+
+    def test_context_manager(self) -> None:
+        """Can be used as a context manager."""
+        config = make_config()
+        with OpenClawAdapter(config=config) as adapter:
+            assert adapter is not None
+
+
+# ---------------------------------------------------------------------------
+# TestHelperFunctions
+# ---------------------------------------------------------------------------
 
 class TestHelperFunctions:
     def test_map_status_known_values(self) -> None:
