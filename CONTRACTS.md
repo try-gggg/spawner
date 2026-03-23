@@ -188,6 +188,11 @@ SpawnResult(
 
 Callers must always check `result.status` before using `result.summary` or `result.outputs`.
 
+**Exception:** `OpenClawAdapter.__init__` raises `RuntimeError` when `skip_probe=False`
+(the default) and the gateway is unreachable or returns a non-200 health response.
+This is intentional — misconfiguration surfaces at construction time, not during
+workflow execution. Pass `skip_probe=True` to suppress the probe in test environments.
+
 ---
 
 ## Stability Guarantees
