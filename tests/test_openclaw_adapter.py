@@ -70,7 +70,17 @@ def spawn_response(run_id: str = "run-abc123", child_key: str = "child-sess-1") 
 
 
 def sessions_list_response(sessions: list) -> dict:
-    return {"result": sessions}
+    """Real gateway format: details.sessions (not result directly as list)."""
+    return {
+        "ok": True,
+        "result": {
+            "content": [],
+            "details": {
+                "count": len(sessions),
+                "sessions": sessions,
+            },
+        },
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -366,17 +376,29 @@ class TestOpenClawAdapterRunOnce:
 class TestOpenClawAdapterSpawnAgent:
     @respx.mock
     def test_successful_spawn(self) -> None:
-        """spawn_agent returns RUNNING with execution_id = runId from response."""
+        """spawn_agent returns RUNNING with execution_id = label UUID (not runId).
+
+        The label UUID is used as execution_id so that get_status() can find the
+        session by matching label == execution_id in sessions_list.
+        """
         config = make_config()
         adapter = OpenClawAdapter(config=config)
 
-        respx.post(f"{BASE_URL}/tools/invoke").mock(
+        route = respx.post(f"{BASE_URL}/tools/invoke").mock(
             return_value=httpx.Response(200, json=spawn_response("run-abc123"))
         )
 
         result = adapter.spawn_agent(make_agent_request())
 
-        assert result.execution_id == "run-abc123"
+        # execution_id is the label UUID, NOT the gateway's runId
+        assert result.execution_id is not None
+        assert result.execution_id != "run-abc123"
+        assert len(result.execution_id) == 36  # UUID format
+
+        # The label in the request body must match the execution_id returned
+        sent = json.loads(route.calls[0].request.content)
+        assert sent["args"]["label"] == result.execution_id
+
         assert result.mode == "agent"
         assert result.status == ExecutionStatus.RUNNING
         assert result.summary is None
@@ -545,14 +567,14 @@ class TestOpenClawAdapterSpawnAgent:
 class TestOpenClawAdapterGetStatus:
     @respx.mock
     def test_found_running_session(self) -> None:
-        """get_status finds session by label and returns RUNNING."""
+        """get_status finds session by label and returns RUNNING (not aborted)."""
         config = make_config()
         adapter = OpenClawAdapter(config=config)
 
         execution_id = "exec-run-001"
         sessions = [
-            {"label": "other-exec", "status": "completed"},
-            {"label": execution_id, "status": "running", "progress": 0.5, "latestMessage": "In progress"},
+            {"label": "other-exec", "abortedLastRun": False},
+            {"label": execution_id, "abortedLastRun": False, "progress": 0.5, "latestMessage": "In progress"},
         ]
 
         respx.post(f"{BASE_URL}/tools/invoke").mock(
@@ -568,13 +590,18 @@ class TestOpenClawAdapterGetStatus:
 
     @respx.mock
     def test_found_completed_session(self) -> None:
-        """get_status returns COMPLETED for a completed session."""
+        """get_status returns RUNNING when session is found (active) and not aborted.
+
+        Sessions are only in sessions_list while active. A 'completed' session
+        would have been removed. Found + not aborted = RUNNING.
+        """
         config = make_config()
         adapter = OpenClawAdapter(config=config)
 
         execution_id = "exec-done-001"
+        # Session still in list but with abortedLastRun=False → still RUNNING
         sessions = [
-            {"label": execution_id, "status": "completed", "latestMessage": "All done"},
+            {"label": execution_id, "abortedLastRun": False, "latestMessage": "Still active"},
         ]
 
         respx.post(f"{BASE_URL}/tools/invoke").mock(
@@ -582,12 +609,16 @@ class TestOpenClawAdapterGetStatus:
         )
 
         result = adapter.get_status(execution_id)
-        assert result.status == ExecutionStatus.COMPLETED
-        assert result.latest_message == "All done"
+        # Found in list = still running
+        assert result.status == ExecutionStatus.RUNNING
 
     @respx.mock
-    def test_not_found_returns_running(self) -> None:
-        """When session is not found by label, returns RUNNING (optimistic)."""
+    def test_not_found_returns_completed(self) -> None:
+        """When session is not found by label, returns COMPLETED.
+
+        Sessions are removed from sessions_list when they finish. Not-found
+        means the subagent completed and was cleaned up.
+        """
         config = make_config()
         adapter = OpenClawAdapter(config=config)
 
@@ -597,7 +628,7 @@ class TestOpenClawAdapterGetStatus:
 
         result = adapter.get_status("missing-exec")
         assert result.run_id == "missing-exec"
-        assert result.status == ExecutionStatus.RUNNING
+        assert result.status == ExecutionStatus.COMPLETED
 
     def test_network_error_returns_running(self) -> None:
         """Network error returns RUNNING (optimistic) without raising."""
@@ -659,12 +690,13 @@ class TestOpenClawAdapterGetStatus:
 
     @respx.mock
     def test_failed_session(self) -> None:
-        """get_status maps 'failed' status correctly."""
+        """get_status returns FAILED when session has abortedLastRun=True."""
         config = make_config()
         adapter = OpenClawAdapter(config=config)
 
         execution_id = "exec-fail-001"
-        sessions = [{"label": execution_id, "status": "failed"}]
+        # abortedLastRun=True indicates the session failed/was aborted
+        sessions = [{"label": execution_id, "abortedLastRun": True}]
 
         respx.post(f"{BASE_URL}/tools/invoke").mock(
             return_value=httpx.Response(200, json=sessions_list_response(sessions))
@@ -675,19 +707,20 @@ class TestOpenClawAdapterGetStatus:
 
     @respx.mock
     def test_cancelled_session(self) -> None:
-        """get_status maps 'cancelled' status correctly."""
+        """get_status returns FAILED when session has abortedLastRun=True (cancelled maps to FAILED)."""
         config = make_config()
         adapter = OpenClawAdapter(config=config)
 
         execution_id = "exec-cancel-001"
-        sessions = [{"label": execution_id, "status": "cancelled"}]
+        sessions = [{"label": execution_id, "abortedLastRun": True}]
 
         respx.post(f"{BASE_URL}/tools/invoke").mock(
             return_value=httpx.Response(200, json=sessions_list_response(sessions))
         )
 
         result = adapter.get_status(execution_id)
-        assert result.status == ExecutionStatus.CANCELLED
+        # abortedLastRun=True → FAILED (cancelled sessions are treated as failed)
+        assert result.status == ExecutionStatus.FAILED
 
     @respx.mock
     def test_timestamps_parsed_from_session(self) -> None:
@@ -699,7 +732,7 @@ class TestOpenClawAdapterGetStatus:
         sessions = [
             {
                 "label": execution_id,
-                "status": "completed",
+                "abortedLastRun": False,
                 "startedAt": "2026-03-22T10:00:00Z",
                 "updatedAt": "2026-03-22T10:05:00Z",
                 "endedAt": "2026-03-22T10:10:00Z",
@@ -725,7 +758,7 @@ class TestOpenClawAdapterGetStatus:
         sessions = [
             {
                 "label": execution_id,
-                "status": "completed",
+                "abortedLastRun": False,
                 "started_at": "2026-03-22T10:00:00Z",
                 "ended_at": "2026-03-22T10:10:00Z",
             }
@@ -745,19 +778,74 @@ class TestOpenClawAdapterGetStatus:
 
 class TestOpenClawAdapterGetFinalResult:
     @respx.mock
-    def test_completed_result(self) -> None:
-        """get_final_result returns COMPLETED SpawnResult for a completed session."""
+    def test_completed_result_no_transcript(self, tmp_path) -> None:
+        """get_final_result falls back to COMPLETED via get_status when no transcript path."""
         config = make_config()
         adapter = OpenClawAdapter(config=config)
 
         execution_id = "exec-final-001"
+        # Session without transcriptPath — triggers fallback to get_status
         sessions = [
             {
                 "label": execution_id,
-                "status": "completed",
-                "latestMessage": "Task done successfully",
+                "abortedLastRun": False,
                 "startedAt": "2026-03-22T10:00:00Z",
-                "endedAt": "2026-03-22T10:05:00Z",
+            }
+        ]
+
+        # First call: sessions_list (for transcript path lookup)
+        # Second call: sessions_list (for get_status fallback) — not found = COMPLETED
+        respx.post(f"{BASE_URL}/tools/invoke").mock(
+            side_effect=[
+                httpx.Response(200, json=sessions_list_response(sessions)),
+                httpx.Response(200, json=sessions_list_response([])),  # not found → COMPLETED
+            ]
+        )
+
+        result = adapter.get_final_result(execution_id)
+
+        assert result.execution_id == execution_id
+        assert result.mode == "agent"
+        assert result.status == ExecutionStatus.COMPLETED
+
+    @respx.mock
+    def test_completed_result_with_transcript(self, tmp_path) -> None:
+        """get_final_result reads transcript and extracts last assistant message."""
+        config = make_config()
+        adapter = OpenClawAdapter(config=config)
+
+        # Create a mock transcript
+        transcript_file = tmp_path / "session.jsonl"
+        entries = [
+            {"type": "session", "id": "sess-1", "timestamp": "2026-03-22T10:00:00Z"},
+            {
+                "type": "message",
+                "id": "msg-1",
+                "timestamp": "2026-03-22T10:05:00Z",
+                "message": {
+                    "role": "user",
+                    "content": [{"type": "text", "text": "Do the task."}],
+                },
+            },
+            {
+                "type": "message",
+                "id": "msg-2",
+                "timestamp": "2026-03-22T10:05:30Z",
+                "message": {
+                    "role": "assistant",
+                    "content": [{"type": "text", "text": '{"result": "done"}'}],
+                },
+            },
+        ]
+        transcript_file.write_text("\n".join(json.dumps(e) for e in entries))
+
+        execution_id = "exec-final-transcript"
+        sessions = [
+            {
+                "label": execution_id,
+                "abortedLastRun": False,
+                "transcriptPath": str(transcript_file),
+                "startedAt": "2026-03-22T10:00:00Z",
             }
         ]
 
@@ -768,23 +856,25 @@ class TestOpenClawAdapterGetFinalResult:
         result = adapter.get_final_result(execution_id)
 
         assert result.execution_id == execution_id
-        assert result.mode == "agent"
         assert result.status == ExecutionStatus.COMPLETED
-        assert result.summary == "Task done successfully"
-        assert result.started_at is not None
-        assert result.ended_at is not None
+        assert result.summary == '{"result": "done"}'
+        assert result.outputs == {"result": "done"}
 
     @respx.mock
     def test_failed_result(self) -> None:
-        """get_final_result returns FAILED SpawnResult for a failed session."""
+        """get_final_result returns FAILED when session has abortedLastRun=True."""
         config = make_config()
         adapter = OpenClawAdapter(config=config)
 
         execution_id = "exec-final-fail"
-        sessions = [{"label": execution_id, "status": "failed"}]
+        # Session with abortedLastRun=True but no transcriptPath → fallback to get_status
+        sessions_with_aborted = [{"label": execution_id, "abortedLastRun": True}]
 
         respx.post(f"{BASE_URL}/tools/invoke").mock(
-            return_value=httpx.Response(200, json=sessions_list_response(sessions))
+            side_effect=[
+                httpx.Response(200, json=sessions_list_response(sessions_with_aborted)),
+                httpx.Response(200, json=sessions_list_response(sessions_with_aborted)),
+            ]
         )
 
         result = adapter.get_final_result(execution_id)
@@ -793,22 +883,25 @@ class TestOpenClawAdapterGetFinalResult:
 
     @respx.mock
     def test_still_running_returns_running(self) -> None:
-        """get_final_result returns RUNNING when session is still running."""
+        """get_final_result returns RUNNING when session is still active (not aborted)."""
         config = make_config()
         adapter = OpenClawAdapter(config=config)
 
         execution_id = "exec-still-run"
-        sessions = [{"label": execution_id, "status": "running"}]
+        sessions = [{"label": execution_id, "abortedLastRun": False}]
 
         respx.post(f"{BASE_URL}/tools/invoke").mock(
-            return_value=httpx.Response(200, json=sessions_list_response(sessions))
+            side_effect=[
+                httpx.Response(200, json=sessions_list_response(sessions)),  # transcript lookup
+                httpx.Response(200, json=sessions_list_response(sessions)),  # get_status fallback
+            ]
         )
 
         result = adapter.get_final_result(execution_id)
         assert result.status == ExecutionStatus.RUNNING
 
-    def test_network_error_returns_failed(self) -> None:
-        """Network error returns FAILED without raising."""
+    def test_network_error_returns_agent_result(self) -> None:
+        """Network error returns a result (COMPLETED or FAILED) without raising."""
         config = make_config()
         adapter = OpenClawAdapter(config=config)
 
@@ -818,23 +911,30 @@ class TestOpenClawAdapterGetFinalResult:
             )
             result = adapter.get_final_result("exec-net-fail")
 
-        # get_status returns RUNNING on error, so get_final_result returns RUNNING
         assert result.execution_id == "exec-net-fail"
         assert result.mode == "agent"
 
     @respx.mock
-    def test_not_found_returns_running(self) -> None:
-        """When session is not found, get_final_result returns RUNNING."""
+    def test_not_found_returns_completed(self) -> None:
+        """When session is not found (never had transcriptPath), falls back to get_status.
+
+        get_status returns COMPLETED for not-found sessions (they've finished).
+        """
         config = make_config()
         adapter = OpenClawAdapter(config=config)
 
+        # First call: sessions_list for transcript lookup → session with no transcript
+        # get_status fallback → session not found → COMPLETED
         respx.post(f"{BASE_URL}/tools/invoke").mock(
-            return_value=httpx.Response(200, json=sessions_list_response([]))
+            side_effect=[
+                httpx.Response(200, json=sessions_list_response([])),  # no transcript
+                httpx.Response(200, json=sessions_list_response([])),  # not found → COMPLETED
+            ]
         )
 
         result = adapter.get_final_result("exec-missing")
         assert result.execution_id == "exec-missing"
-        assert result.status == ExecutionStatus.RUNNING
+        assert result.status == ExecutionStatus.COMPLETED
 
 
 # ---------------------------------------------------------------------------
