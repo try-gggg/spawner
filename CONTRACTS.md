@@ -188,6 +188,11 @@ SpawnResult(
 
 Callers must always check `result.status` before using `result.summary` or `result.outputs`.
 
+**Exception:** `OpenClawAdapter.__init__` raises `RuntimeError` when `skip_probe=False`
+(the default) and the gateway is unreachable or returns a non-200 health response.
+This is intentional — misconfiguration surfaces at construction time, not during
+workflow execution. Pass `skip_probe=True` to suppress the probe in test environments.
+
 ---
 
 ## Stability Guarantees
@@ -207,3 +212,21 @@ The following are **internal** and may change:
 - Adapter-specific response parsing logic
 - Log event names in `session_bridge`
 - `ResultNormalizer` (internal utility, not part of public surface)
+
+---
+
+## OpenClawAdapter Constructor Probe
+
+When `OpenClawAdapter` is instantiated with `skip_probe=False` (the default),
+it performs a liveness check against `GET {backend_url}/health`.
+
+**Behavior:**
+- If the gateway responds with HTTP 200: initialization succeeds
+- If the gateway is unreachable (network error): raises `RuntimeError`
+- If the gateway responds with non-200: raises `RuntimeError`
+- If `skip_probe=True`: no HTTP call is made; initialization always succeeds
+
+**Usage in tests:** Always pass `skip_probe=True` to avoid requiring a live gateway.
+
+**Usage in production:** `Spawner(config)` passes `skip_probe` through to the adapter.
+Pass `Spawner(config, skip_probe=True)` only in integration test fixtures.

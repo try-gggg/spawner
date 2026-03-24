@@ -78,7 +78,19 @@ class OpenClawAdapter(AbstractAdapter):
     - get_final_result -> reads transcript to extract last assistant message
     """
 
-    def __init__(self, config: Optional[SpawnerConfig] = None) -> None:
+    def __init__(self, config: Optional[SpawnerConfig] = None, *, skip_probe: bool = False) -> None:
+        """Initialize the OpenClaw adapter.
+
+        Args:
+            config: SpawnerConfig with backend_url and token.
+            skip_probe: If True, skip the gateway health check on init.
+                Set to True in unit tests or environments without a live gateway.
+                Defaults to False (probe runs in production).
+
+        Raises:
+            RuntimeError: If skip_probe is False and the gateway is unreachable
+                or returns a non-200 health response.
+        """
         self._config = config or SpawnerConfig()
         self._client = httpx.Client(
             base_url=self._config.backend_url,
@@ -89,6 +101,30 @@ class OpenClawAdapter(AbstractAdapter):
         if not token:
             token = os.environ.get("OPENCLAW_GATEWAY_TOKEN", "")
         self._token: str = token or ""
+        if not skip_probe:
+            self._probe_capabilities()
+
+    def _probe_capabilities(self) -> None:
+        """Verify gateway is reachable via GET /health.
+
+        Raises:
+            RuntimeError: If the gateway is unreachable or returns non-200.
+        """
+        probe_url = self._config.backend_url.rstrip("/") + "/health"
+        try:
+            resp = self._client.get(
+                probe_url,
+                headers={"Authorization": f"Bearer {self._token}"},
+                timeout=5.0,
+            )
+        except httpx.RequestError as exc:
+            raise RuntimeError(
+                f"OpenClaw gateway unreachable at {self._config.backend_url}: {exc}"
+            ) from exc
+        if resp.status_code != 200:
+            raise RuntimeError(
+                f"OpenClaw gateway health check failed: HTTP {resp.status_code}"
+            )
 
     def _headers(self) -> dict[str, str]:
         headers: dict[str, str] = {
