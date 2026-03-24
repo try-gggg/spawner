@@ -16,7 +16,7 @@ class SpawnerConfig(BaseSettings):
 
     # OpenClaw gateway URL
     backend_url: str = Field(
-        default="http://localhost:4717",
+        default=os.getenv("SPAWNER_BACKEND_URL", "http://localhost:18789"),
         description="Base URL of the OpenClaw gateway",
     )
 
