@@ -21,12 +21,16 @@ dev = [
     "pytest-asyncio>=0.23",
     "respx>=0.21",
     "pytest-cov>=4.0",
+    "pytest-timeout>=2.3",
 ]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 asyncio_mode = "auto"
 addopts = "--cov=spawner --cov-report=term-missing"
+markers = [
+    "live: requires live OpenClaw gateway (http://localhost:18789)",
+]
 
 [tool.hatch.build.targets.wheel]
 packages = ["spawner"]
